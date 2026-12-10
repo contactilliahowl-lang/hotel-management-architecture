@@ -14,6 +14,7 @@ ASP.NET Core, .NET 10, EF Core, SQLite.
 | 4 | Dependency Injection | [звіт](reports/PZ4%20-%20Dependency%20Injection.docx) |
 | 5 | Repository та Unit of Work | [звіт](reports/PZ5%20-%20Repository%20та%20Unit%20of%20Work.docx) |
 | 6 | DTO та мапінг між шарами | [звіт](reports/PZ6%20-%20DTO%20та%20мапінг.docx) |
+| 7 | Архітектурні стилі та компроміси | [звіт](reports/PZ7%20-%20Архітектурні%20стилі.docx) |
 
 ## Структура
 
@@ -25,6 +26,7 @@ src/
   HotelManagement.WebApi          HTTP API, Swagger
 tests/
   HotelManagement.Checks          автоматичні перевірки
+docs/adr/                         архітектурні рішення
 reports/                          звіти до практичних робіт
 ```
 

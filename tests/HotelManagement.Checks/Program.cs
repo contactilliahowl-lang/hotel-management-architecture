@@ -14,16 +14,18 @@ using HotelManagement.Infrastructure;
 using HotelManagement.Infrastructure.Events;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
-using HotelManagement.Infrastructure.Persistence;
 using HotelManagement.Infrastructure.Reservations;
 using HotelManagement.Infrastructure.Statistics;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Reflection;
 
 // Консольні перевірки: 1) Domain без БД і HTTP; 2) сценарії Application зі SQLite; 3) взаємодія контекстів;
-// 4) подієво-орієнтована взаємодія; 5) SOLID; 6) DI; 7) Repository та Unit of Work; 8) DTO та мапінг.
+// 4) подієво-орієнтована взаємодія; 5) SOLID; 6) DI; 7) Repository та Unit of Work; 8) DTO та мапінг;
+// 9) межі модулів (модульний моноліт) і прототип компромісів розподіленої архітектури.
 var passed = 0;
 void Check(bool condition, string name)
 {
@@ -416,6 +418,92 @@ try
         "Mapping: Guest Registry maps through injected IGuestMapper - no private ToDto left in services");
     await Expect<DomainRuleException>(() => sp.GetRequiredService<RoomCatalogService>().AddRoom(new AddRoomCommand("501", "single", 0, 100)),
         "DTO: a command only carries input - domain rules still reject invalid data (capacity 0)");
+    // ---------- Архітектура: модульний моноліт (fitness functions) ----------
+    Assembly[] solution = [domainAssembly, applicationAssembly, typeof(InProcessEventBus).Assembly];
+    var projectRefs = solution.ToDictionary(a => a.GetName().Name!, a => a.GetReferencedAssemblies()
+        .Select(r => r.Name!).Where(n => n.StartsWith("HotelManagement")).Order().ToArray());
+    Check(projectRefs["HotelManagement.Domain"].Length == 0
+          && projectRefs["HotelManagement.Application"].SequenceEqual(["HotelManagement.Domain"])
+          && !projectRefs.Values.Any(r => r.Contains("HotelManagement.WebApi")),
+        "Architecture: layers point inwards - Domain depends on nothing, Application only on Domain");
+
+    const BindingFlags AllMembers = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+    IEnumerable<Type> Expand(Type t) => t.IsArray || t.IsByRef ? Expand(t.GetElementType()!)
+        : t.IsGenericType ? t.GetGenericArguments().SelectMany(Expand).Prepend(t.GetGenericTypeDefinition()) : [t];
+    Type[] Uses(Type t) => t.GetFields(AllMembers).Select(f => f.FieldType)
+        .Concat(t.GetProperties(AllMembers).Select(x => x.PropertyType))
+        .Concat(t.GetConstructors(AllMembers).SelectMany(c => c.GetParameters()).Select(x => x.ParameterType))
+        .Concat(t.GetMethods(AllMembers).SelectMany(m => m.GetParameters().Select(x => x.ParameterType).Append(m.ReturnType)))
+        .Concat(t.GetInterfaces()).Append(t.BaseType ?? typeof(object))
+        .SelectMany(Expand).Where(u => u.Assembly.GetName().Name!.StartsWith("HotelManagement")).Distinct().ToArray();
+    string? Module(Type t) => t.Namespace switch
+    {
+        { } ns when ns.Contains(".Reservations") => "Reservations",
+        { } ns when ns.Contains(".Guests") => "Guest Registry",
+        _ => null
+    };
+    Type Root(Type t) => t.DeclaringType is { } d ? Root(d) : t;
+    var allTypes = solution.SelectMany(a => a.GetTypes()).ToArray();
+    var crossings = allTypes.Where(t => Module(t) is not null)
+        .SelectMany(t => Uses(t).Where(u => Module(u) is { } m && m != Module(t)).Select(u => $"{Root(t).Name} > {u.Name}"))
+        .Distinct().ToArray();
+    Check(crossings.Length == 0, "Architecture: Reservations and Guest Registry modules never reference each other directly" +
+        (crossings.Length > 0 ? $" - {string.Join(", ", crossings)}" : ""));
+
+    Type[] guestRegistryContract = [typeof(IGuestDirectory), typeof(GuestSummary), typeof(GuestRegistered)];
+    var internalsUsed = allTypes
+        .Where(t => Module(t) is null && !Root(t).Name.Contains("DependencyInjection") && Root(t) != typeof(DatabaseInitializer))
+        .SelectMany(t => Uses(t).Where(u => Module(u) == "Guest Registry" && !guestRegistryContract.Contains(u))
+            .Select(u => $"{Root(t).Name} > {u.Name}"))
+        .Distinct().ToArray();
+    Check(internalsUsed.Length == 0,
+        "Architecture: other modules reach Guest Registry only through its published contract (IGuestDirectory, GuestSummary, GuestRegistered)" +
+        (internalsUsed.Length > 0 ? $" - {string.Join(", ", internalsUsed)}" : ""));
+
+    using (var dbScope = provider.CreateScope())
+    {
+        bool OwnOrShared(Type t, string module) => Module(t) == module || t.Namespace == "HotelManagement.Domain.Common";
+        var guestTables = dbScope.ServiceProvider.GetRequiredService<GuestsDbContext>().Model.GetEntityTypes().Select(e => e.ClrType).ToArray();
+        var roomTables = dbScope.ServiceProvider.GetRequiredService<ReservationsDbContext>().Model.GetEntityTypes().Select(e => e.ClrType).ToArray();
+        Check(guestTables.Contains(typeof(Guest)) && roomTables.Contains(typeof(Room))
+              && guestTables.All(t => OwnOrShared(t, "Guest Registry")) && roomTables.All(t => OwnOrShared(t, "Reservations")),
+            "Architecture: database per module - each DbContext maps only its own module's aggregates");
+    }
+
+    // ---------- Компроміси розподіленої архітектури: прототип (не продакшн-код) ----------
+    BookingService BookingWith(IServiceProvider s, IGuestVerifier verifier) => new(s.GetRequiredService<IRoomRepository>(),
+        s.GetRequiredService<IReservationsUnitOfWork>(), verifier, s.GetRequiredService<IEventBus>(),
+        s.GetRequiredService<IRoomMapper>(), clock);
+    var latency = TimeSpan.FromMilliseconds(60);
+    var watch = Stopwatch.StartNew();
+    using (var s1 = provider.CreateScope())
+        await BookingWith(s1.ServiceProvider, s1.ServiceProvider.GetRequiredService<IGuestVerifier>())
+            .Book(rooms["101"], new(maria.Id, D(40), D(41), 1));
+    var inProcess = watch.Elapsed;
+    watch.Restart();
+    using (var s2 = provider.CreateScope())
+        await BookingWith(s2.ServiceProvider, new RemoteGuestRegistry(s2.ServiceProvider.GetRequiredService<IGuestVerifier>(), latency))
+            .Book(rooms["101"], new(maria.Id, D(42), D(43), 1));
+    var overNetwork = watch.Elapsed;
+    Check(overNetwork >= latency, "Trade-off: a synchronous call to a remote Guest Registry adds network latency to every booking");
+    Console.WriteLine($"      measured: in-process {inProcess.TotalMilliseconds:0} ms, remote call (+{latency.TotalMilliseconds:0} ms) {overNetwork.TotalMilliseconds:0} ms");
+    using (var s3 = provider.CreateScope())
+    {
+        var down = new RemoteGuestRegistry(s3.ServiceProvider.GetRequiredService<IGuestVerifier>(), TimeSpan.Zero) { Down = true };
+        await Expect<HttpRequestException>(() => BookingWith(s3.ServiceProvider, down).Book(rooms["101"], new(maria.Id, D(44), D(45), 1)),
+            "Trade-off: if Guest Registry is down, synchronous booking fails too (availability of both services multiplies)");
+    }
+
+    var replica = new GuestReplica(); // копія гостей у Reservations, яку наповнюють події від брокера
+    var petro = await sp.GetRequiredService<GuestService>().Register(new("Петро", "Іваненко", "petro@example.com", null));
+    var notDelivered = new GuestRegistered(petro.Id, "Петро Іваненко", petro.Email); // подія ще в черзі брокера
+    using (var s4 = provider.CreateScope())
+        await Expect<ApplicationRuleException>(() => BookingWith(s4.ServiceProvider, replica).Book(rooms["101"], new(petro.Id, D(46), D(47), 1)),
+            "Trade-off: an event-fed replica is eventually consistent - a new guest cannot book until the event arrives");
+    await replica.HandleAsync(notDelivered, default);
+    using (var s5 = provider.CreateScope())
+        Check((await BookingWith(s5.ServiceProvider, replica).Book(rooms["101"], new(petro.Id, D(46), D(47), 1))).GuestName == "Петро Іваненко",
+            "Trade-off: after the event arrives the replica lets bookings work with Guest Registry down (availability kept)");
 }
 finally
 {
@@ -450,6 +538,38 @@ sealed class FailingHandler : IEventHandler<RoomBooked>
 sealed class ConflictOnCommitUnitOfWork : IReservationsUnitOfWork
 {
     public Task Commit(CancellationToken ct) => throw new ConflictException("Кімната одночасно змінилася.");
+}
+
+/// <summary>
+/// Прототип для аналізу: Guest Registry як окремий сервіс за мережею. Кожен виклик чекає мережеву затримку,
+/// а сервіс може бути недоступним. У продакшн-коді не використовується.
+/// </summary>
+sealed class RemoteGuestRegistry(IGuestVerifier inner, TimeSpan latency) : IGuestVerifier
+{
+    public bool Down { get; init; }
+    public async Task<string?> GetBookableGuestName(Guid guestId, CancellationToken ct)
+    {
+        await Task.Delay(latency, ct);
+        if (Down) throw new HttpRequestException("Guest Registry is unavailable.");
+        return await inner.GetBookableGuestName(guestId, ct);
+    }
+}
+
+/// <summary>
+/// Прототип альтернативи: Reservations тримає власну копію потрібних даних про гостей і оновлює її
+/// з подій GuestRegistered (event-carried state transfer). Не залежить від доступності Guest Registry,
+/// але копія відстає від джерела (eventual consistency).
+/// </summary>
+sealed class GuestReplica : IGuestVerifier, IEventHandler<GuestRegistered>
+{
+    private readonly ConcurrentDictionary<Guid, string> _names = new();
+    public Task HandleAsync(GuestRegistered evt, CancellationToken ct)
+    {
+        _names[evt.GuestId] = evt.FullName;
+        return Task.CompletedTask;
+    }
+    public Task<string?> GetBookableGuestName(Guid guestId, CancellationToken ct) =>
+        Task.FromResult(_names.TryGetValue(guestId, out var name) ? name : null);
 }
 
 /// <summary>Фіксований "сьогодні" для відтворюваних перевірок.</summary>

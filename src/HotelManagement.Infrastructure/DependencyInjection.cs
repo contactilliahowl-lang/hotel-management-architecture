@@ -8,7 +8,6 @@ using HotelManagement.Infrastructure.Events;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
 using HotelManagement.Infrastructure.Notifications;
-using HotelManagement.Infrastructure.Persistence;
 using HotelManagement.Infrastructure.Reservations;
 using HotelManagement.Infrastructure.Statistics;
 using Microsoft.EntityFrameworkCore;
