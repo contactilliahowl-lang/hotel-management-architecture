@@ -16,15 +16,16 @@ public static class DependencyInjection
         // Guest Registry
         services.AddScoped<GuestService>();
         services.AddScoped<IGuestDirectory, GuestDirectory>();
-        // Reservations
-        services.AddScoped<ReservationService>();
+        // Reservations: окремий сервіс на кожну відповідальність (SRP)
+        services.AddScoped<RoomCatalogService>();
+        services.AddScoped<RoomAvailabilityService>();
+        services.AddScoped<BookingService>();
 
         // Споживачі подій. Щоб додати нову реакцію, достатньо зареєструвати ще один обробник -
-        // код ReservationService і GuestService (ініціаторів подій) не змінюється.
+        // код BookingService і GuestService (ініціаторів подій) не змінюється.
         services.AddScoped<IEventHandler<GuestRegistered>, SendWelcomeMessage>();
         services.AddScoped<IEventHandler<RoomBooked>, SendBookingConfirmation>();
         services.AddScoped<IEventHandler<BookingCancelled>, SendCancellationNotice>();
-        services.AddSingleton<BookingStatistics>();
         services.AddScoped<IEventHandler<RoomBooked>, CountBookingInStatistics>();
         services.AddScoped<IEventHandler<BookingCancelled>, CountCancellationInStatistics>();
         return services;

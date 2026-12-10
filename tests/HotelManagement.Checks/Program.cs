@@ -14,6 +14,7 @@ using HotelManagement.Infrastructure;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
 using HotelManagement.Infrastructure.Reservations;
+using HotelManagement.Infrastructure.Statistics;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -97,7 +98,9 @@ var guestsOptions = new DbContextOptionsBuilder<GuestsDbContext>().UseSqlite($"D
 var roomsOptions = new DbContextOptionsBuilder<ReservationsDbContext>().UseSqlite($"Data Source={roomsFile};Pooling=False").Options;
 
 var bus = new RecordingEventBus(); // Фіксує, що й коли опубліковано, без реальних споживачів.
-ReservationService Reservations(ReservationsDbContext r, GuestsDbContext g, IRoomStore? store = null) =>
+RoomCatalogService Catalog(ReservationsDbContext r) => new(new SqliteRoomStore(r));
+RoomAvailabilityService Availability(ReservationsDbContext r) => new(new SqliteRoomStore(r));
+BookingService Bookings(ReservationsDbContext r, GuestsDbContext g, IRoomStore? store = null) =>
     new(store ?? new SqliteRoomStore(r), new GuestVerifierAdapter(new GuestDirectory(new SqliteGuestStore(g))), bus, clock);
 
 try
@@ -115,9 +118,10 @@ try
         Check(bus.Published.Count == 1 && bus.Published[0] is GuestRegistered,
             "Event: GuestRegistered published once, rejected registration publishes nothing");
 
-        var reservations = Reservations(r, g);
-        roomId = (await reservations.AddRoom("201", "suite", 4, 3500)).Id;
-        await Expect<ConflictException>(() => reservations.AddRoom("201", "single", 1, 900), "Duplicate room number rejected");
+        var catalog = Catalog(r);
+        var reservations = Bookings(r, g);
+        roomId = (await catalog.AddRoom("201", "suite", 4, 3500)).Id;
+        await Expect<ConflictException>(() => catalog.AddRoom("201", "single", 1, 900), "Duplicate room number rejected");
         await Expect<ApplicationRuleException>(() => reservations.Book(roomId, Guid.NewGuid(), D(1), D(3), 2),
             "Reservations asks Guest Registry: unknown guest cannot book");
         var confirmation = await reservations.Book(roomId, guestId, D(1), D(3), 2);
@@ -125,7 +129,7 @@ try
             "Booking confirmation combines data of both contexts");
         Check(bus.Published.Count == 2 && bus.Published[1] is RoomBooked e && e.BookingId == confirmation.Booking.Id,
             "Event: RoomBooked published after the booking is saved");
-        var failingSave = Reservations(r, g, new ConflictOnSaveStore(new SqliteRoomStore(r)));
+        var failingSave = Bookings(r, g, new ConflictOnSaveStore(new SqliteRoomStore(r)));
         await Expect<ConflictException>(() => failingSave.Book(roomId, guestId, D(20), D(22), 1),
             "Save conflict is reported (409)");
         Check(bus.Published.Count == 2, "Event: nothing is published when saving fails");
@@ -133,15 +137,15 @@ try
     await using (var g = new GuestsDbContext(guestsOptions))
     await using (var r = new ReservationsDbContext(roomsOptions))
     {
-        var reservations = Reservations(r, g);
-        var saved = await reservations.GetRoom(roomId);
+        var reservations = Bookings(r, g);
+        var saved = await Catalog(r).GetRoom(roomId);
         Check(saved.Bookings.Length == 1 && saved.Bookings[0].CheckIn == D(1) && saved.Bookings[0].Status == "Confirmed",
             "Room and bookings survive a new DbContext");
         await Expect<DomainRuleException>(() => reservations.Book(roomId, guestId, D(2), D(4), 1),
             "Domain rules hold after rehydration");
-        Check((await reservations.FindAvailable(D(1), D(3), 1)).Count == 0, "Booked room is not listed as available");
-        Check((await reservations.FindAvailable(D(3), D(5), 1)).Count == 1, "Room is available after check-out");
-        await Expect<RoomNotFoundException>(() => reservations.GetRoom(Guid.NewGuid()), "Missing room reported (404)");
+        Check((await Availability(r).FindAvailable(D(1), D(3), 1)).Count == 0, "Booked room is not listed as available");
+        Check((await Availability(r).FindAvailable(D(3), D(5), 1)).Count == 1, "Room is available after check-out");
+        await Expect<RoomNotFoundException>(() => Catalog(r).GetRoom(Guid.NewGuid()), "Missing room reported (404)");
     }
 
     // Два запити одночасно прочитали кімнату й бронюють ті самі дати.
@@ -177,37 +181,64 @@ try
     using var scope = provider.CreateScope();
     var sp = scope.ServiceProvider;
     var sent = sp.GetRequiredService<ISentNotifications>();
-    var statistics = sp.GetRequiredService<BookingStatistics>();
+    var statistics = sp.GetRequiredService<IBookingStatisticsReader>();
     var maria = await sp.GetRequiredService<GuestService>().Register("Марія", "Шевченко", "maria@example.com", null);
     Check(sent.Recent(10) is [{ Trigger: "GuestRegistered", To: "maria@example.com" }],
         "GuestRegistered > welcome message sent");
 
-    var reservations = sp.GetRequiredService<ReservationService>();
-    var suite = (await reservations.ListRooms()).Single(x => x.Number == "201");
+    var reservations = sp.GetRequiredService<BookingService>();
+    var suite = (await sp.GetRequiredService<RoomCatalogService>().ListRooms()).Single(x => x.Number == "201");
     var confirmed = await reservations.Book(suite.Id, maria.Id, D(5), D(7), 2);
     Check(confirmed.Booking.Status == "Confirmed" && FailingHandler.Calls == 1,
         "Failing consumer is isolated: booking still succeeds");
     var letter = sent.Recent(1).Single();
     Check(letter is { Trigger: "RoomBooked", To: "maria@example.com" } && letter.Body.Contains("7000 UAH"),
         "RoomBooked > confirmation sent to the e-mail from Guest Registry");
-    Check(statistics.Snapshot() is { Bookings: 1, BookedNights: 2 } s && s.Revenue["UAH"] == 7000,
+    Check((await statistics.GetSnapshot(default)) is { Bookings: 1, BookedNights: 2 } s && s.Revenue["UAH"] == 7000,
         "RoomBooked > statistics projection updated");
 
     await Expect<DomainRuleException>(() => reservations.Book(suite.Id, maria.Id, D(6), D(8), 1), "Overlapping booking rejected");
-    Check(sent.Recent(10).Count == 2 && statistics.Snapshot().Bookings == 1, "Rejected booking triggers no consumer");
+    Check(sent.Recent(10).Count == 2 && (await statistics.GetSnapshot(default)).Bookings == 1, "Rejected booking triggers no consumer");
 
     await reservations.CancelBooking(suite.Id, confirmed.Booking.Id);
     Check(sent.Recent(1).Single() is { Trigger: "BookingCancelled", To: "maria@example.com" },
         "BookingCancelled > cancellation notice sent");
-    Check(statistics.Snapshot() is { Cancellations: 1, ActiveBookings: 0, BookedNights: 0 } c && c.Revenue["UAH"] == 0,
+    Check((await statistics.GetSnapshot(default)) is { Cancellations: 1, ActiveBookings: 0, BookedNights: 0 } c && c.Revenue["UAH"] == 0,
         "BookingCancelled > statistics corrected");
 
-    var producerDependencies = new[] { typeof(ReservationService), typeof(GuestService) }
+    var producerDependencies = new[] { typeof(BookingService), typeof(GuestService) }
         .SelectMany(t => t.GetConstructors().Single().GetParameters()).Select(p => p.ParameterType).ToArray();
     Check(producerDependencies.Contains(typeof(IEventBus)) && !producerDependencies.Any(t =>
             t.Namespace is "HotelManagement.Application.Notifications" or "HotelManagement.Application.Statistics"
             || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IEventHandler<>))),
         "Producers depend only on IEventBus, not on consumers");
+
+    // ---------- SOLID ----------
+    var applicationAssembly = typeof(BookingService).Assembly;
+    Check(applicationAssembly.GetType("HotelManagement.Application.Reservations.ReservationService") is null
+          && new[] { typeof(RoomCatalogService), typeof(RoomAvailabilityService), typeof(BookingService) }
+              .All(t => sp.GetService(t) is not null),
+        "SRP: ReservationService split into catalog, availability and booking services");
+    Type[] Deps(Type t) => t.GetConstructors().Single().GetParameters().Select(p => p.ParameterType).ToArray();
+    Check(Deps(typeof(RoomCatalogService)).SequenceEqual([typeof(IRoomStore)])
+          && Deps(typeof(RoomAvailabilityService)).SequenceEqual([typeof(IRoomStore)]),
+        "SRP: read and catalog services need neither event bus, Guest Registry nor clock");
+    var registered = new ServiceCollection().AddApplication()
+        .Select(d => d.ImplementationType).OfType<Type>().Distinct().ToArray();
+    var concreteDeps = registered.SelectMany(t => Deps(t).Select(d => (t, d)))
+        .Where(x => !x.d.IsInterface && !x.d.IsAbstract).Select(x => $"{x.t.Name}({x.d.Name})").ToArray();
+    Check(registered.Length >= 10 && concreteDeps.Length == 0,
+        "DIP: every Application service and handler depends only on abstractions" +
+        (concreteDeps.Length > 0 ? $" - {string.Join(", ", concreteDeps)}" : ""));
+    Check(!applicationAssembly.GetTypes().Any(t => !t.IsAbstract && typeof(IBookingStatisticsWriter).IsAssignableFrom(t))
+          && typeof(InMemoryBookingStatistics).Assembly != applicationAssembly,
+        "DIP: statistics storage lives in Infrastructure, Application owns only the contract");
+    Check(Deps(typeof(CountBookingInStatistics)).SequenceEqual([typeof(IBookingStatisticsWriter)])
+          && typeof(IBookingStatisticsWriter).GetMethods().All(m => m.ReturnType == typeof(Task))
+          && typeof(IBookingStatisticsReader).GetMethods().Length == 1,
+        "ISP: consumers get a write-only contract, the API a read-only one");
+    Check(ReferenceEquals(sp.GetRequiredService<IBookingStatisticsWriter>(), statistics),
+        "ISP: both contracts are served by one statistics instance");
 }
 finally
 {

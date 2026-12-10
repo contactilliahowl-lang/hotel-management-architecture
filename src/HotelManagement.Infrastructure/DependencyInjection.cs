@@ -2,6 +2,7 @@ using HotelManagement.Application.Common.Events;
 using HotelManagement.Application.Guests;
 using HotelManagement.Application.Notifications;
 using HotelManagement.Application.Reservations;
+using HotelManagement.Application.Statistics;
 using HotelManagement.Domain.Common;
 using HotelManagement.Domain.Guests;
 using HotelManagement.Domain.Reservations;
@@ -10,6 +11,7 @@ using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
 using HotelManagement.Infrastructure.Notifications;
 using HotelManagement.Infrastructure.Reservations;
+using HotelManagement.Infrastructure.Statistics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 namespace HotelManagement.Infrastructure;
@@ -33,6 +35,11 @@ public static class DependencyInjection
         services.AddSingleton<InMemoryNotificationChannel>();
         services.AddSingleton<INotificationSender>(sp => sp.GetRequiredService<InMemoryNotificationChannel>());
         services.AddSingleton<ISentNotifications>(sp => sp.GetRequiredService<InMemoryNotificationChannel>());
+
+        // Статистика: одна реалізація за двома вузькими контрактами (ISP + DIP).
+        services.AddSingleton<InMemoryBookingStatistics>();
+        services.AddSingleton<IBookingStatisticsWriter>(sp => sp.GetRequiredService<InMemoryBookingStatistics>());
+        services.AddSingleton<IBookingStatisticsReader>(sp => sp.GetRequiredService<InMemoryBookingStatistics>());
         return services;
     }
 

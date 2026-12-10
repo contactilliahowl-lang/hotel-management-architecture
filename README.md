@@ -1,4 +1,4 @@
-# Hotel Management - Clean Architecture, DDD, Event-Driven Design
+# Hotel Management - Clean Architecture, DDD, Event-Driven Design, SOLID
 
 Навчальний проєкт з дисципліни "Архітектура ПЗ". ASP.NET Core Web API (.NET 10) для управління готелем:
 реєстрація гостей, каталог кімнат, пошук вільних номерів і бронювання. Проєкт поетапно розширюється
@@ -8,6 +8,7 @@
 |---|---|---|
 | №1 | Чиста архітектура та Domain-Driven Design | [звіт](reports/PZ1%20-%20Чиста%20архітектура%20та%20DDD.docx) |
 | №2 | Event-Driven Design | [звіт](reports/PZ2%20-%20Event-Driven%20Design.docx) |
+| №3 | Принципи SOLID | [звіт](reports/PZ3%20-%20Принципи%20SOLID.docx) |
 
 ## Предметна область і Bounded Contexts
 
@@ -28,7 +29,7 @@ Reservations гість - лише `GuestId`, якого достатньо дл
 
 ~~~text
  Reservations (downstream)                              Guest Registry (upstream)
- ReservationService -> IGuestVerifier -> GuestVerifierAdapter -> IGuestDirectory -> GuestDirectory -> IGuestStore
+ BookingService     -> IGuestVerifier -> GuestVerifierAdapter -> IGuestDirectory -> GuestDirectory -> IGuestStore
   (Application)          (порт, мова         (Infrastructure,         (опублікований        (Application)
                           Reservations)       anti-corruption layer)   контракт, OHS)
 ~~~
@@ -63,16 +64,16 @@ Reservations гість - лише `GuestId`, якого достатньо дл
 
 | Подія | Хто породжує (producer) | Хто реагує (consumers) |
 |---|---|---|
-| `RoomBooked` | `Room.Book` > `ReservationService` | `SendBookingConfirmation` (лист гостю), `CountBookingInStatistics` |
-| `BookingCancelled` | `Room.CancelBooking` > `ReservationService` | `SendCancellationNotice` (лист гостю), `CountCancellationInStatistics` |
+| `RoomBooked` | `Room.Book` > `BookingService` | `SendBookingConfirmation` (лист гостю), `CountBookingInStatistics` |
+| `BookingCancelled` | `Room.CancelBooking` > `BookingService` | `SendCancellationNotice` (лист гостю), `CountCancellationInStatistics` |
 | `GuestRegistered` | конструктор `Guest` > `GuestService` | `SendWelcomeMessage` (вітальний лист) |
 
 ~~~text
 Room.Book() --Raise--> RoomBooked (у списку подій агрегату)
-ReservationService: Save() --успіх--> IEventBus.PublishAsync(RoomBooked)
+BookingService: Save() --успіх--> IEventBus.PublishAsync(RoomBooked)
 InProcessEventBus: знаходить у DI всі IEventHandler<RoomBooked>
     +--> SendBookingConfirmation  -> IGuestDirectory (email) -> INotificationSender
-    +--> CountBookingInStatistics -> BookingStatistics (read model)
+    +--> CountBookingInStatistics -> IBookingStatisticsWriter (read model)
 ~~~
 
 * Ініціатор знає лише `IEventBus`; обробники не викликаються напряму ні з домену, ні з ендпоінтів.
@@ -86,6 +87,18 @@ InProcessEventBus: знаходить у DI всі IEventHandler<RoomBooked>
   і після перезапуску починаються з нуля. Шину можна замінити брокером повідомлень (RabbitMQ, Kafka) з Outbox,
   не змінюючи ініціаторів і обробників.
 
+## Принципи SOLID
+
+| Принцип | Що було порушено | Як виправлено |
+|---|---|---|
+| **SRP** | `ReservationService` мав чотири причини для змін: каталог кімнат, пошук вільних, бронювання і перетворення на DTO | `RoomCatalogService` (каталог), `RoomAvailabilityService` (пошук, лише читання), `BookingService` (бронювання і скасування, події), `ReservationMapper` (DTO) |
+| **DIP** | Обробники статистики й ендпоінт залежали від конкретного класу `BookingStatistics` зі сховищем у пам'яті, розміщеного в Application | Application володіє лише контрактами, реалізація `InMemoryBookingStatistics` - в Infrastructure; заміна на БД не зачепить Application |
+| **ISP** | Один клас давав і запис, і читання - обробник подій міг читати, а API міг змінювати статистику | `IBookingStatisticsWriter` (лише для обробників) і `IBookingStatisticsReader` (лише для API); один екземпляр реалізує обидва |
+| **OCP** | (з практичного №2) | нова реакція на подію - новий `IEventHandler<T>` без зміни ініціаторів |
+
+Кожен маршрут `/rooms` отримує лише потрібний йому сервіс. Дотримання перевіряється автоматично
+(розділ SOLID у `HotelManagement.Checks`): усі сервіси й обробники Application залежать лише від абстракцій.
+
 ## Шари рішення
 
 ~~~text
@@ -95,10 +108,10 @@ src/
   HotelManagement.Application     Сценарії, порти, DTO, контракти шини подій та обробники подій.
     Common/(Events/) Reservations/ Guests/ Notifications/ Statistics/
   HotelManagement.Infrastructure  EF Core + SQLite, сховища, адаптер між контекстами, шина подій, DI.
-    Reservations/ Guests/ Integration/ Events/ Notifications/
+    Reservations/ Guests/ Integration/ Events/ Notifications/ Statistics/
   HotelManagement.WebApi          Minimal API, Swagger, обробка помилок, composition root.
 tests/
-  HotelManagement.Checks          Консольні перевірки Domain, Application, SQLite і подій (53 перевірки).
+  HotelManagement.Checks          Консольні перевірки Domain, Application, SQLite, подій і SOLID (59 перевірок).
 ~~~
 
 Напрям залежностей - лише всередину:
@@ -110,7 +123,7 @@ Infrastructure  > Application (Domain транзитивно)
 WebApi          > Application, Infrastructure (лише для реєстрації в DI)
 ~~~
 
-Сценарій бронювання (`ReservationService.Book`): перевірити гостя через `IGuestVerifier` >
+Сценарій бронювання (`BookingService.Book`): перевірити гостя через `IGuestVerifier` >
 завантажити агрегат `Room` > `room.Book(...)` (усі правила - в домені) > `Save` > опублікувати `RoomBooked` > повернути DTO.
 Ендпоінти лише делегують сценаріям, а `DomainRuleException`/`ApplicationRuleException` > 400,
 `NotFoundException` > 404, `ConflictException` > 409.
@@ -142,7 +155,7 @@ powershell -ExecutionPolicy Bypass -File .\demo.ps1
 dotnet run --project tests/HotelManagement.Checks
 ~~~
 
-Очікується `All 53 checks passed.` Робочі БД створюються поруч із WebApi (`guests.db`, `reservations.db`)
+Очікується `All 59 checks passed.` Робочі БД створюються поруч із WebApi (`guests.db`, `reservations.db`)
 з початковими даними (3 кімнати, 1 гість) і зберігаються між перезапусками.
 
 ### Маршрути

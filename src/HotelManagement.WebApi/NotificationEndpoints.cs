@@ -9,7 +9,8 @@ public static class NotificationEndpoints
     {
         app.MapGet("/notifications", (ISentNotifications sent, int? take) => sent.Recent(take ?? 20))
             .WithTags("Notifications");
-        app.MapGet("/statistics/bookings", (BookingStatistics statistics) => statistics.Snapshot())
+        app.MapGet("/statistics/bookings", (IBookingStatisticsReader statistics, CancellationToken ct) =>
+                statistics.GetSnapshot(ct))
             .WithTags("Statistics");
     }
 }
