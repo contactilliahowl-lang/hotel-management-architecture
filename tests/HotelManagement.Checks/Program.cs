@@ -11,6 +11,7 @@ using HotelManagement.Domain.Guests.Events;
 using HotelManagement.Domain.Reservations;
 using HotelManagement.Domain.Reservations.Events;
 using HotelManagement.Infrastructure;
+using HotelManagement.Infrastructure.Events;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
 using HotelManagement.Infrastructure.Reservations;
@@ -98,10 +99,13 @@ var guestsOptions = new DbContextOptionsBuilder<GuestsDbContext>().UseSqlite($"D
 var roomsOptions = new DbContextOptionsBuilder<ReservationsDbContext>().UseSqlite($"Data Source={roomsFile};Pooling=False").Options;
 
 var bus = new RecordingEventBus(); // Фіксує, що й коли опубліковано, без реальних споживачів.
-RoomCatalogService Catalog(ReservationsDbContext r) => new(new SqliteRoomStore(r));
-RoomAvailabilityService Availability(ReservationsDbContext r) => new(new SqliteRoomStore(r));
+// Без контейнера залежності передаються вручну через конструктор - так само легко підставити заглушки.
+var mapper = new RoomMapper();
+RoomCatalogService Catalog(ReservationsDbContext r) => new(new SqliteRoomStore(r), mapper);
+RoomAvailabilityService Availability(ReservationsDbContext r) => new(new SqliteRoomStore(r), mapper);
 BookingService Bookings(ReservationsDbContext r, GuestsDbContext g, IRoomStore? store = null) =>
-    new(store ?? new SqliteRoomStore(r), new GuestVerifierAdapter(new GuestDirectory(new SqliteGuestStore(g))), bus, clock);
+    new(store ?? new SqliteRoomStore(r), new GuestVerifierAdapter(new GuestDirectory(new SqliteGuestStore(g))), bus,
+        mapper, clock);
 
 try
 {
@@ -174,9 +178,11 @@ try
 {
     var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
     services.AddScoped<IEventHandler<RoomBooked>, FailingHandler>(); // Споживач, що завжди падає.
-    services.AddInfrastructure(dataDir).AddApplication();
-    await using var provider = services.BuildServiceProvider();
-    HotelManagement.Infrastructure.DependencyInjection.InitializeDatabases(provider);
+    services.AddInfrastructure(o => o.DataDirectory = dataDir).AddApplication();
+    var validate = new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true };
+    await using var provider = services.BuildServiceProvider(validate);
+    using (var init = provider.CreateScope())
+        init.ServiceProvider.GetRequiredService<DatabaseInitializer>().Initialize();
 
     using var scope = provider.CreateScope();
     var sp = scope.ServiceProvider;
@@ -220,8 +226,8 @@ try
               .All(t => sp.GetService(t) is not null),
         "SRP: ReservationService split into catalog, availability and booking services");
     Type[] Deps(Type t) => t.GetConstructors().Single().GetParameters().Select(p => p.ParameterType).ToArray();
-    Check(Deps(typeof(RoomCatalogService)).SequenceEqual([typeof(IRoomStore)])
-          && Deps(typeof(RoomAvailabilityService)).SequenceEqual([typeof(IRoomStore)]),
+    Check(Deps(typeof(RoomCatalogService)).SequenceEqual([typeof(IRoomStore), typeof(IRoomMapper)])
+          && Deps(typeof(RoomAvailabilityService)).SequenceEqual([typeof(IRoomStore), typeof(IRoomMapper)]),
         "SRP: read and catalog services need neither event bus, Guest Registry nor clock");
     var registered = new ServiceCollection().AddApplication()
         .Select(d => d.ImplementationType).OfType<Type>().Distinct().ToArray();
@@ -239,6 +245,49 @@ try
         "ISP: consumers get a write-only contract, the API a read-only one");
     Check(ReferenceEquals(sp.GetRequiredService<IBookingStatisticsWriter>(), statistics),
         "ISP: both contracts are served by one statistics instance");
+
+    // ---------- Dependency Injection та життєві цикли ----------
+    var valid = true;
+    try { services.BuildServiceProvider(validate).Dispose(); } catch (AggregateException) { valid = false; }
+    Check(valid, "DI: container validates every registration and lifetime on build");
+    ServiceLifetime Lifetime(Type t) => services.Last(d => d.ServiceType == t).Lifetime;
+    Check(Lifetime(typeof(IRoomMapper)) == ServiceLifetime.Transient
+          && new[] { typeof(BookingService), typeof(IRoomStore), typeof(IEventBus), typeof(GuestsDbContext) }
+              .All(t => Lifetime(t) == ServiceLifetime.Scoped)
+          && new[] { typeof(TimeProvider), typeof(INotificationSender), typeof(IBookingStatisticsReader) }
+              .All(t => Lifetime(t) == ServiceLifetime.Singleton),
+        "DI: lifetimes - Transient mapper, Scoped stores/services/bus, Singleton clock/channel/statistics");
+    using (var other = provider.CreateScope())
+        Check(ReferenceEquals(sp.GetRequiredService<IRoomStore>(), sp.GetRequiredService<IRoomStore>())
+              && !ReferenceEquals(sp.GetRequiredService<IRoomStore>(), other.ServiceProvider.GetRequiredService<IRoomStore>()),
+            "DI: Scoped - one store per request, a new one for the next request");
+    Check(!ReferenceEquals(sp.GetRequiredService<IRoomMapper>(), sp.GetRequiredService<IRoomMapper>()),
+        "DI: Transient - a new mapper on every resolution");
+
+    var captive = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
+    captive.AddInfrastructure(o => o.DataDirectory = dataDir).AddApplication();
+    captive.AddSingleton<IEventBus, InProcessEventBus>(); // як у прикладі з методички
+    var rejected = false;
+    try { captive.BuildServiceProvider(validate).Dispose(); }
+    catch (AggregateException ex) when (ex.InnerExceptions.Any(e => e.Message.Contains("scoped service"))) { rejected = true; }
+    Check(rejected, "DI: Singleton bus over Scoped handlers (captive dependency) is rejected at startup");
+
+    var locatorUsers = applicationAssembly.GetTypes().Concat(typeof(InProcessEventBus).Assembly.GetTypes())
+        .Where(t => t.GetConstructors().SelectMany(c => c.GetParameters())
+            .Any(p => p.ParameterType == typeof(IServiceProvider) || p.ParameterType == typeof(IServiceScopeFactory)))
+        .Select(t => t.Name).ToArray();
+    Check(locatorUsers.Length == 0, "DI: no service locator - no class takes IServiceProvider" +
+        (locatorUsers.Length > 0 ? $" - {string.Join(", ", locatorUsers)}" : ""));
+    Check(applicationAssembly.GetType("HotelManagement.Application.Reservations.ReservationMapper") is null
+          && Deps(typeof(BookingService)).Contains(typeof(IRoomMapper)),
+        "DI: static mapper replaced by IRoomMapper injected through the constructor");
+
+    var badPath = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
+    badPath.AddInfrastructure(o => o.DataDirectory = Path.Combine(dataDir, "missing"));
+    await using (var bad = badPath.BuildServiceProvider())
+        await Expect<Microsoft.Extensions.Options.OptionsValidationException>(() =>
+                Task.FromResult(bad.GetRequiredService<Microsoft.Extensions.Options.IOptions<StorageOptions>>().Value),
+            "DI: storage folder comes from validated options - a missing folder is rejected");
 }
 finally
 {

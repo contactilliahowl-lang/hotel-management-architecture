@@ -7,13 +7,13 @@ namespace HotelManagement.Application.Reservations;
 /// SRP: каталог кімнат - перегляд і додавання кімнат адміністратором.
 /// Змінюється лише тоді, коли змінюються правила ведення номерного фонду.
 /// </summary>
-public sealed class RoomCatalogService(IRoomStore store)
+public sealed class RoomCatalogService(IRoomStore store, IRoomMapper mapper)
 {
     public async Task<IReadOnlyList<RoomDto>> ListRooms(CancellationToken ct = default) =>
-        (await store.List(ct)).Select(r => r.ToDto()).ToArray();
+        (await store.List(ct)).Select(mapper.ToDto).ToArray();
 
     public async Task<RoomDto> GetRoom(Guid id, CancellationToken ct = default) =>
-        (await store.Find(id, ct) ?? throw new RoomNotFoundException()).ToDto();
+        mapper.ToDto(await store.Find(id, ct) ?? throw new RoomNotFoundException());
 
     public async Task<RoomDto> AddRoom(string? number, string? type, int capacity, decimal pricePerNight,
         CancellationToken ct = default)
@@ -25,6 +25,6 @@ public sealed class RoomCatalogService(IRoomStore store)
             throw new ConflictException($"Кімната з номером {room.Number} вже існує.");
         await store.Add(room, ct);
         await store.Save(ct);
-        return room.ToDto();
+        return mapper.ToDto(room);
     }
 }

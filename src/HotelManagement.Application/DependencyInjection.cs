@@ -20,6 +20,7 @@ public static class DependencyInjection
         services.AddScoped<RoomCatalogService>();
         services.AddScoped<RoomAvailabilityService>();
         services.AddScoped<BookingService>();
+        services.AddTransient<IRoomMapper, RoomMapper>(); // без стану - новий екземпляр щоразу
 
         // Споживачі подій. Щоб додати нову реакцію, достатньо зареєструвати ще один обробник -
         // код BookingService і GuestService (ініціаторів подій) не змінюється.

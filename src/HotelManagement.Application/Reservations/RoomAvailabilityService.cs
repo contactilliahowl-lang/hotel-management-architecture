@@ -4,7 +4,7 @@ namespace HotelManagement.Application.Reservations;
 /// <summary>
 /// SRP: пошук вільних кімнат на дати. Лише читає дані: не змінює стан і не публікує подій.
 /// </summary>
-public sealed class RoomAvailabilityService(IRoomStore store)
+public sealed class RoomAvailabilityService(IRoomStore store, IRoomMapper mapper)
 {
     public async Task<IReadOnlyList<AvailableRoomDto>> FindAvailable(DateOnly checkIn, DateOnly checkOut,
         int guestsCount, CancellationToken ct = default)
@@ -13,7 +13,7 @@ public sealed class RoomAvailabilityService(IRoomStore store)
         return (await store.List(ct))
             .Where(r => r.Capacity >= guestsCount && r.IsAvailable(period))
             .OrderBy(r => r.PricePerNight.Amount)
-            .Select(r => r.ToAvailableDto(period))
+            .Select(r => mapper.ToAvailableDto(r, period))
             .ToArray();
     }
 }

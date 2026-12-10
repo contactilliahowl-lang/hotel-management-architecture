@@ -11,6 +11,7 @@ ASP.NET Core, .NET 10, EF Core, SQLite.
 | 1 | Чиста архітектура та DDD | [звіт](reports/PZ1%20-%20Чиста%20архітектура%20та%20DDD.docx) |
 | 2 | Event-Driven Design | [звіт](reports/PZ2%20-%20Event-Driven%20Design.docx) |
 | 3 | Принципи SOLID | [звіт](reports/PZ3%20-%20Принципи%20SOLID.docx) |
+| 4 | Dependency Injection | [звіт](reports/PZ4%20-%20Dependency%20Injection.docx) |
 
 ## Структура
 
@@ -18,7 +19,7 @@ ASP.NET Core, .NET 10, EF Core, SQLite.
 src/
   HotelManagement.Domain          сутності, правила, доменні події
   HotelManagement.Application     сценарії та інтерфейси
-  HotelManagement.Infrastructure  база даних, шина подій
+  HotelManagement.Infrastructure  база даних, шина подій, налаштування DI
   HotelManagement.WebApi          HTTP API, Swagger
 tests/
   HotelManagement.Checks          автоматичні перевірки
