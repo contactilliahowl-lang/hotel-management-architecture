@@ -1,0 +1,32 @@
+using HotelManagement.Application.Common.Events;
+using HotelManagement.Application.Guests;
+using HotelManagement.Application.Notifications;
+using HotelManagement.Application.Reservations;
+using HotelManagement.Application.Statistics;
+using HotelManagement.Domain.Guests.Events;
+using HotelManagement.Domain.Reservations.Events;
+using Microsoft.Extensions.DependencyInjection;
+namespace HotelManagement.Application;
+
+public static class DependencyInjection
+{
+    /// <summary>Реєструє сценарії та обробники подій. Викликається з composition root (WebApi).</summary>
+    public static IServiceCollection AddApplication(this IServiceCollection services)
+    {
+        // Guest Registry
+        services.AddScoped<GuestService>();
+        services.AddScoped<IGuestDirectory, GuestDirectory>();
+        // Reservations
+        services.AddScoped<ReservationService>();
+
+        // Споживачі подій. Щоб додати нову реакцію, достатньо зареєструвати ще один обробник -
+        // код ReservationService і GuestService (ініціаторів подій) не змінюється.
+        services.AddScoped<IEventHandler<GuestRegistered>, SendWelcomeMessage>();
+        services.AddScoped<IEventHandler<RoomBooked>, SendBookingConfirmation>();
+        services.AddScoped<IEventHandler<BookingCancelled>, SendCancellationNotice>();
+        services.AddSingleton<BookingStatistics>();
+        services.AddScoped<IEventHandler<RoomBooked>, CountBookingInStatistics>();
+        services.AddScoped<IEventHandler<BookingCancelled>, CountCancellationInStatistics>();
+        return services;
+    }
+}

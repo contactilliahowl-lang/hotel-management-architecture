@@ -1,10 +1,14 @@
+using HotelManagement.Application.Common.Events;
 using HotelManagement.Application.Guests;
+using HotelManagement.Application.Notifications;
 using HotelManagement.Application.Reservations;
 using HotelManagement.Domain.Common;
 using HotelManagement.Domain.Guests;
 using HotelManagement.Domain.Reservations;
+using HotelManagement.Infrastructure.Events;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
+using HotelManagement.Infrastructure.Notifications;
 using HotelManagement.Infrastructure.Reservations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +27,12 @@ public static class DependencyInjection
         services.AddScoped<IGuestStore, SqliteGuestStore>();
         services.AddScoped<IRoomStore, SqliteRoomStore>();
         services.AddScoped<IGuestVerifier, GuestVerifierAdapter>();
+
+        // Event-Driven: шина подій та канал повідомлень (один екземпляр - два контракти).
+        services.AddScoped<IEventBus, InProcessEventBus>();
+        services.AddSingleton<InMemoryNotificationChannel>();
+        services.AddSingleton<INotificationSender>(sp => sp.GetRequiredService<InMemoryNotificationChannel>());
+        services.AddSingleton<ISentNotifications>(sp => sp.GetRequiredService<InMemoryNotificationChannel>());
         return services;
     }
 

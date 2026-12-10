@@ -1,4 +1,4 @@
-# Hotel Management - Clean Architecture + DDD
+# Hotel Management - Clean Architecture, DDD, Event-Driven Design
 
 Навчальний проєкт з дисципліни "Архітектура ПЗ". ASP.NET Core Web API (.NET 10) для управління готелем:
 реєстрація гостей, каталог кімнат, пошук вільних номерів і бронювання. Проєкт поетапно розширюється
@@ -7,6 +7,7 @@
 | Практичне | Тема | Звіт |
 |---|---|---|
 | №1 | Чиста архітектура та Domain-Driven Design | [звіт](reports/PZ1%20-%20Чиста%20архітектура%20та%20DDD.docx) |
+| №2 | Event-Driven Design | [звіт](reports/PZ2%20-%20Event-Driven%20Design.docx) |
 
 ## Предметна область і Bounded Contexts
 
@@ -56,19 +57,48 @@ Reservations гість - лише `GuestId`, якого достатньо дл
 Правила над множиною агрегатів (унікальний email, унікальний номер кімнати) перевіряє прикладний шар
 і дублює унікальний індекс у БД. Одночасні бронювання захищені оптимістичним блокуванням (`Room.Version`).
 
+## Подієво-орієнтована взаємодія (Event-Driven Design)
+
+Агрегати фіксують значущі зміни стану доменними подіями (факт у минулому часі, лише дані):
+
+| Подія | Хто породжує (producer) | Хто реагує (consumers) |
+|---|---|---|
+| `RoomBooked` | `Room.Book` > `ReservationService` | `SendBookingConfirmation` (лист гостю), `CountBookingInStatistics` |
+| `BookingCancelled` | `Room.CancelBooking` > `ReservationService` | `SendCancellationNotice` (лист гостю), `CountCancellationInStatistics` |
+| `GuestRegistered` | конструктор `Guest` > `GuestService` | `SendWelcomeMessage` (вітальний лист) |
+
+~~~text
+Room.Book() --Raise--> RoomBooked (у списку подій агрегату)
+ReservationService: Save() --успіх--> IEventBus.PublishAsync(RoomBooked)
+InProcessEventBus: знаходить у DI всі IEventHandler<RoomBooked>
+    +--> SendBookingConfirmation  -> IGuestDirectory (email) -> INotificationSender
+    +--> CountBookingInStatistics -> BookingStatistics (read model)
+~~~
+
+* Ініціатор знає лише `IEventBus`; обробники не викликаються напряму ні з домену, ні з ендпоінтів.
+  Нова реакція = новий клас `IEventHandler<T>` + один рядок реєстрації в `AddApplication`, без змін у сервісах.
+* Події публікуються **після** успішного `Save`: відхилене правилом чи конфліктом бронювання не породжує
+  повідомлень і не змінює статистику.
+* Збій одного обробника логується `InProcessEventBus` і не впливає ні на інші обробники, ні на вже збережене бронювання.
+* `RoomBooked` не містить персональних даних гостя - обробник сповіщень бере email через опублікований контракт
+  Guest Registry (`IGuestDirectory`).
+* Канал повідомлень і статистика - демонстраційні, у пам'яті процесу (`GET /notifications`, `GET /statistics/bookings`)
+  і після перезапуску починаються з нуля. Шину можна замінити брокером повідомлень (RabbitMQ, Kafka) з Outbox,
+  не змінюючи ініціаторів і обробників.
+
 ## Шари рішення
 
 ~~~text
 src/
-  HotelManagement.Domain          Сутності, Value Objects, інваріанти. Без залежностей.
-    Common/ Reservations/ Guests/
-  HotelManagement.Application     Сценарії (ReservationService, GuestService), порти та DTO.
-    Common/ Reservations/ Guests/
-  HotelManagement.Infrastructure  EF Core + SQLite, сховища, адаптер між контекстами, DI.
-    Reservations/ Guests/ Integration/
+  HotelManagement.Domain          Сутності, Value Objects, інваріанти, доменні події. Без залежностей.
+    Common/ Reservations/(Events/) Guests/(Events/)
+  HotelManagement.Application     Сценарії, порти, DTO, контракти шини подій та обробники подій.
+    Common/(Events/) Reservations/ Guests/ Notifications/ Statistics/
+  HotelManagement.Infrastructure  EF Core + SQLite, сховища, адаптер між контекстами, шина подій, DI.
+    Reservations/ Guests/ Integration/ Events/ Notifications/
   HotelManagement.WebApi          Minimal API, Swagger, обробка помилок, composition root.
 tests/
-  HotelManagement.Checks          Консольні перевірки Domain, Application та SQLite (35 перевірок).
+  HotelManagement.Checks          Консольні перевірки Domain, Application, SQLite і подій (53 перевірки).
 ~~~
 
 Напрям залежностей - лише всередину:
@@ -81,7 +111,7 @@ WebApi          > Application, Infrastructure (лише для реєстрац�
 ~~~
 
 Сценарій бронювання (`ReservationService.Book`): перевірити гостя через `IGuestVerifier` >
-завантажити агрегат `Room` > `room.Book(...)` (усі правила - в домені) > `Save` > повернути DTO.
+завантажити агрегат `Room` > `room.Book(...)` (усі правила - в домені) > `Save` > опублікувати `RoomBooked` > повернути DTO.
 Ендпоінти лише делегують сценаріям, а `DomainRuleException`/`ApplicationRuleException` > 400,
 `NotFoundException` > 404, `ConflictException` > 409.
 
@@ -103,7 +133,8 @@ powershell -ExecutionPolicy Bypass -File .\demo.ps1
 ~~~
 
 Скрипт реєструє гостя, шукає вільні кімнати, бронює, а потім показує відмови: зайнята кімната (400),
-незареєстрований гість (400), перевищення місткості (400), неіснуюча кімната (404).
+незареєстрований гість (400), перевищення місткості (400), неіснуюча кімната (404). Наприкінці - реакції на
+події: надіслані повідомлення, скасування бронювання та статистика.
 
 Перевірки (сервер не потрібен, використовуються тимчасові БД):
 
@@ -111,7 +142,7 @@ powershell -ExecutionPolicy Bypass -File .\demo.ps1
 dotnet run --project tests/HotelManagement.Checks
 ~~~
 
-Очікується `All 35 checks passed.` Робочі БД створюються поруч із WebApi (`guests.db`, `reservations.db`)
+Очікується `All 53 checks passed.` Робочі БД створюються поруч із WebApi (`guests.db`, `reservations.db`)
 з початковими даними (3 кімнати, 1 гість) і зберігаються між перезапусками.
 
 ### Маршрути
@@ -128,5 +159,7 @@ dotnet run --project tests/HotelManagement.Checks
 | `POST /rooms` | Reservations | `{"number":"301","type":"Suite","capacity":4,"pricePerNight":3500}` |
 | `POST /rooms/{id}/bookings` | Reservations | `{"guestId":"...","checkIn":"2027-03-01","checkOut":"2027-03-04","guestsCount":2}` |
 | `POST /rooms/{id}/bookings/{bookingId}/cancel` | Reservations | Скасування бронювання |
+| `GET /notifications?take=20` | Notifications | Повідомлення, надіслані обробниками подій |
+| `GET /statistics/bookings` | Statistics | Статистика бронювань, зібрана з подій |
 
 Готові запити також є в `src/HotelManagement.WebApi/HotelManagement.http`.

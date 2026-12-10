@@ -1,6 +1,5 @@
+using HotelManagement.Application;
 using HotelManagement.Application.Common;
-using HotelManagement.Application.Guests;
-using HotelManagement.Application.Reservations;
 using HotelManagement.Domain.Common;
 using HotelManagement.Infrastructure;
 using HotelManagement.WebApi;
@@ -11,17 +10,13 @@ var dataDirectory = builder.Configuration["DataDirectory"] ?? builder.Environmen
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddInfrastructure(dataDirectory);
-// Guest Registry
-builder.Services.AddScoped<GuestService>();
-builder.Services.AddScoped<IGuestDirectory, GuestDirectory>();
-// Reservations
-builder.Services.AddScoped<ReservationService>();
+builder.Services.AddApplication(); // сценарії обох контекстів + обробники подій
 // Swagger UI для ручного тестування API.
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
-DependencyInjection.InitializeDatabases(app.Services);
+HotelManagement.Infrastructure.DependencyInjection.InitializeDatabases(app.Services);
 
 // Перетворення помилок Domain/Application на HTTP-відповіді (контролери не ловлять винятки самі).
 app.Use(async (context, next) =>
@@ -45,4 +40,5 @@ app.UseSwaggerUI();
 app.MapGet("/", () => Results.Content(HomePage.Html, "text/html; charset=utf-8")).ExcludeFromDescription();
 app.MapGuestEndpoints();
 app.MapReservationEndpoints();
+app.MapEventConsumerEndpoints();
 app.Run();

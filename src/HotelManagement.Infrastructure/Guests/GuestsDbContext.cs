@@ -12,6 +12,7 @@ public sealed class GuestsDbContext(DbContextOptions<GuestsDbContext> options) :
         var guest = modelBuilder.Entity<Guest>();
         guest.HasKey(g => g.Id);
         guest.Property(g => g.Id).ValueGeneratedNever();
+        guest.Ignore(g => g.DomainEvents); // Події - не стан агрегату, у БД не зберігаються.
         guest.ComplexProperty(g => g.Name, name =>
         {
             name.Property(n => n.FirstName).HasColumnName("FirstName").HasMaxLength(50);

@@ -1,11 +1,13 @@
 using HotelManagement.Domain.Common;
+using HotelManagement.Domain.Reservations.Events;
 namespace HotelManagement.Domain.Reservations;
 
 /// <summary>
 /// Корінь агрегату контексту Reservations. Керує своїми бронюваннями й захищає інваріанти:
 /// місткість, відсутність перетину дат, бронювання не в минулому, коректне скасування.
+/// Успішні зміни стану фіксує доменними подіями RoomBooked і BookingCancelled.
 /// </summary>
-public sealed class Room : Entity
+public sealed class Room : AggregateRoot
 {
     public const int MaxCapacity = 6;
 
@@ -63,6 +65,8 @@ public sealed class Room : Entity
         var booking = new Booking(guestId, period, guestsCount, PricePerNight.Multiply(period.Nights));
         _bookings.Add(booking);
         Version++;
+        Raise(new RoomBooked(Id, Number.Value, booking.Id, guestId, period.CheckIn, period.CheckOut,
+            period.Nights, booking.TotalPrice.Amount, booking.TotalPrice.Currency));
         return booking;
     }
 
@@ -75,6 +79,8 @@ public sealed class Room : Entity
             throw new DomainRuleException("Скасувати можна лише до дня заїзду.");
         booking.Cancel();
         Version++;
+        Raise(new BookingCancelled(Id, Number.Value, booking.Id, booking.GuestId, booking.Period.CheckIn,
+            booking.Period.CheckOut, booking.Period.Nights, booking.TotalPrice.Amount, booking.TotalPrice.Currency));
     }
 
     public void ChangePrice(Money newPrice)

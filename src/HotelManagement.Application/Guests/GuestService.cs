@@ -1,4 +1,5 @@
 using HotelManagement.Application.Common;
+using HotelManagement.Application.Common.Events;
 using HotelManagement.Domain.Guests;
 namespace HotelManagement.Application.Guests;
 
@@ -7,7 +8,7 @@ public sealed record GuestDto(Guid Id, string FirstName, string LastName, string
 public sealed class GuestNotFoundException() : NotFoundException("Гостя не знайдено.");
 
 /// <summary>Сценарії контексту Guest Registry.</summary>
-public sealed class GuestService(IGuestStore store)
+public sealed class GuestService(IGuestStore store, IEventBus events)
 {
     public async Task<IReadOnlyList<GuestDto>> List(CancellationToken ct = default) =>
         (await store.List(ct)).Select(ToDto).ToArray();
@@ -24,6 +25,7 @@ public sealed class GuestService(IGuestStore store)
             throw new ConflictException("Гість із такою електронною поштою вже зареєстрований.");
         await store.Add(guest, ct);
         await store.Save(ct);
+        await events.PublishDomainEventsAsync(guest, ct); // GuestRegistered
         return ToDto(guest);
     }
 

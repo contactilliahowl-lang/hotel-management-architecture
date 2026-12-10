@@ -12,6 +12,7 @@ public sealed class ReservationsDbContext(DbContextOptions<ReservationsDbContext
         var room = modelBuilder.Entity<Room>();
         room.HasKey(r => r.Id);
         room.Property(r => r.Id).ValueGeneratedNever();
+        room.Ignore(r => r.DomainEvents); // Події - не стан агрегату, у БД не зберігаються.
         room.Property(r => r.Number).HasConversion(n => n.Value, v => new RoomNumber(v)).HasMaxLength(10);
         room.HasIndex(r => r.Number).IsUnique();
         room.Property(r => r.Type).HasConversion<string>().HasMaxLength(20);

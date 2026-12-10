@@ -1,5 +1,5 @@
 ﻿# Надсилає HTTP-запити до запущеного API: реєстрація гостя, пошук вільних кімнат,
-# успішне бронювання та відмови за бізнес-правилами. -StepByStep додає паузи.
+# успішне бронювання, відмови за бізнес-правилами, скасування та реакції на події. -StepByStep додає паузи.
 param([string]$BaseUrl = 'http://localhost:5080', [switch]$StepByStep)
 $ErrorActionPreference = 'Stop'
 function Next-Step { if ($StepByStep) { Read-Host 'Enter - наступний крок' | Out-Null } }
@@ -33,7 +33,8 @@ Next-Step
 if (-not $available) { Write-Host 'Немає вільних кімнат - запустіть із новими датами.'; exit }
 $room = $available[0]
 Write-Host "3. Бронюємо кімнату $($room.number): успіх" -ForegroundColor Cyan
-(Send Post "/rooms/$($room.id)/bookings" @{ guestId = $guest.id; checkIn = $checkIn; checkOut = $checkOut; guestsCount = 2 }) | ConvertTo-Json -Depth 5
+$confirmation = Send Post "/rooms/$($room.id)/bookings" @{ guestId = $guest.id; checkIn = $checkIn; checkOut = $checkOut; guestsCount = 2 }
+$confirmation | ConvertTo-Json -Depth 5
 Next-Step
 Write-Host "4. Ті самі дати ще раз: очікуємо HTTP 400 (кімната зайнята)" -ForegroundColor Cyan
 Send Post "/rooms/$($room.id)/bookings" @{ guestId = $guest.id; checkIn = $checkIn; checkOut = $checkOut; guestsCount = 1 }
@@ -49,3 +50,13 @@ Send Get "/rooms/$([guid]::NewGuid())"
 Next-Step
 Write-Host "8. Збережений стан кімнати" -ForegroundColor Cyan
 (Send Get "/rooms/$($room.id)") | ConvertTo-Json -Depth 5
+Next-Step
+Write-Host "9. Event-Driven: повідомлення, надіслані обробниками подій GuestRegistered і RoomBooked" -ForegroundColor Cyan
+(Send Get '/notifications?take=2') | Format-List trigger, to, subject, body
+Next-Step
+Write-Host "10. Скасовуємо бронювання: подія BookingCancelled" -ForegroundColor Cyan
+(Send Post "/rooms/$($room.id)/bookings/$($confirmation.booking.id)/cancel").bookings | Format-Table checkIn, checkOut, status
+(Send Get '/notifications?take=1') | Format-List trigger, to, subject
+Next-Step
+Write-Host "11. Статистика, зібрана з подій RoomBooked / BookingCancelled" -ForegroundColor Cyan
+(Send Get '/statistics/bookings') | ConvertTo-Json

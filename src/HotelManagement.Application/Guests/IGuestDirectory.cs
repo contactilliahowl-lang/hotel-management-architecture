@@ -10,4 +10,4 @@ public interface IGuestDirectory
 }
 
 /// <summary>Published language: стабільна форма даних, яку бачать інші контексти.</summary>
-public sealed record GuestSummary(Guid GuestId, string DisplayName);
+public sealed record GuestSummary(Guid GuestId, string DisplayName, string Email);

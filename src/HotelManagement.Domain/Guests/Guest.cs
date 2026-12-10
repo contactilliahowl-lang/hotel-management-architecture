@@ -1,11 +1,12 @@
 using HotelManagement.Domain.Common;
+using HotelManagement.Domain.Guests.Events;
 namespace HotelManagement.Domain.Guests;
 
 /// <summary>
 /// Корінь агрегату контексту Guest Registry: профіль і контакти гостя.
 /// Нічого не знає про кімнати чи бронювання - це інший bounded context.
 /// </summary>
-public sealed class Guest : Entity
+public sealed class Guest : AggregateRoot
 {
     public FullName Name { get; private set; } = null!;
     public Email Email { get; private set; } = null!;
@@ -20,6 +21,7 @@ public sealed class Guest : Entity
         Name = name;
         Email = email;
         Phone = NormalizePhone(phone);
+        Raise(new GuestRegistered(Id, Name.ToString(), Email.Value));
     }
 
     public void UpdateContacts(Email email, string? phone)

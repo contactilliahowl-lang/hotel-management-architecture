@@ -1,4 +1,5 @@
 using HotelManagement.Application.Common;
+using HotelManagement.Application.Common.Events;
 using HotelManagement.Domain.Common;
 using HotelManagement.Domain.Reservations;
 namespace HotelManagement.Application.Reservations;
@@ -6,10 +7,10 @@ namespace HotelManagement.Application.Reservations;
 public sealed class RoomNotFoundException() : NotFoundException("Кімнату не знайдено.");
 
 /// <summary>
-/// Сценарії контексту Reservations: завантажити агрегат > виконати доменну дію > зберегти > повернути DTO.
-/// Бізнес-правила тут не дублюються - їх перевіряє Room.
+/// Сценарії контексту Reservations: завантажити агрегат > виконати доменну дію > зберегти > опублікувати події.
+/// Бізнес-правила тут не дублюються - їх перевіряє Room. Хто реагує на події, сервіс не знає.
 /// </summary>
-public sealed class ReservationService(IRoomStore store, IGuestVerifier guests, TimeProvider clock)
+public sealed class ReservationService(IRoomStore store, IGuestVerifier guests, IEventBus events, TimeProvider clock)
 {
     private DateOnly Today => DateOnly.FromDateTime(clock.GetLocalNow().DateTime);
 
@@ -53,6 +54,7 @@ public sealed class ReservationService(IRoomStore store, IGuestVerifier guests, 
         var room = await store.Find(roomId, ct) ?? throw new RoomNotFoundException();
         var booking = room.Book(guestId, new StayPeriod(checkIn, checkOut), guestsCount, Today);
         await store.Save(ct);
+        await events.PublishDomainEventsAsync(room, ct); // RoomBooked
         return new BookingConfirmationDto(room.Id, room.Number.Value, guestName, ToDto(booking));
     }
 
@@ -61,6 +63,7 @@ public sealed class ReservationService(IRoomStore store, IGuestVerifier guests, 
         var room = await store.Find(roomId, ct) ?? throw new RoomNotFoundException();
         room.CancelBooking(bookingId, Today);
         await store.Save(ct);
+        await events.PublishDomainEventsAsync(room, ct); // BookingCancelled
         return ToDto(room);
     }
 

@@ -2,5 +2,7 @@
   <!-- Сценарії використання: знають Domain, але не знають, як і де зберігаються дані. -->
   <ItemGroup>
     <ProjectReference Include="../HotelManagement.Domain/HotelManagement.Domain.csproj" />
+    <!-- Лише абстракції DI для методу AddApplication, без конкретного контейнера. -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.11" />
   </ItemGroup>
 </Project>

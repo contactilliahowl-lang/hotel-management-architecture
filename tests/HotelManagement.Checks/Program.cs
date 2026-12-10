@@ -1,15 +1,25 @@
+using HotelManagement.Application;
 using HotelManagement.Application.Common;
+using HotelManagement.Application.Common.Events;
 using HotelManagement.Application.Guests;
+using HotelManagement.Application.Notifications;
 using HotelManagement.Application.Reservations;
+using HotelManagement.Application.Statistics;
 using HotelManagement.Domain.Common;
 using HotelManagement.Domain.Guests;
+using HotelManagement.Domain.Guests.Events;
 using HotelManagement.Domain.Reservations;
+using HotelManagement.Domain.Reservations.Events;
+using HotelManagement.Infrastructure;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
 using HotelManagement.Infrastructure.Reservations;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
-// Консольні перевірки: 1) Domain без БД і HTTP; 2) сценарії Application зі SQLite; 3) взаємодія контекстів.
+// Консольні перевірки: 1) Domain без БД і HTTP; 2) сценарії Application зі SQLite; 3) взаємодія контекстів;
+// 4) подієво-орієнтована взаємодія: доменні події, шина, незалежні обробники.
 var passed = 0;
 void Check(bool condition, string name)
 {
@@ -56,14 +66,24 @@ Reject(() => room.Book(guestA, new StayPeriod(D(-1), D(2)), 1, today), "Booking 
 Reject(() => room.Book(guestA, new StayPeriod(D(1), D(3)), 3, today), "Capacity enforced");
 var booking = room.Book(guestA, new StayPeriod(D(1), D(4)), 2, today);
 Check(booking.TotalPrice == new Money(5400), "Total price = nights x price per night");
+var booked = room.DomainEvents.OfType<RoomBooked>().Single();
+Check(booked.BookingId == booking.Id && booked.GuestId == guestA && booked.Nights == 3 && booked.TotalPrice == 5400,
+    "Event: Room.Book raises RoomBooked with the booking facts");
 Reject(() => room.Book(Guid.NewGuid(), new StayPeriod(D(2), D(5)), 1, today), "Double booking rejected");
 Check(room.Bookings.Count == 1, "Rejected operations do not alter the aggregate");
+Check(room.DomainEvents.Count == 1, "Event: rejected booking raises no event");
 room.Book(Guid.NewGuid(), new StayPeriod(D(4), D(6)), 1, today);
 Check(room.Bookings.Count == 2, "Back-to-back booking accepted");
 room.ChangePrice(new Money(2000));
 Check(booking.TotalPrice == new Money(5400), "Price change does not alter existing bookings");
 room.CancelBooking(booking.Id, today);
 Check(!booking.IsActive && room.IsAvailable(new StayPeriod(D(1), D(4))), "Cancelled booking frees the dates");
+Check(room.DomainEvents.OfType<BookingCancelled>().Single().BookingId == booking.Id,
+    "Event: CancelBooking raises BookingCancelled");
+Check(room.DequeueDomainEvents().Count == 3 && room.DomainEvents.Count == 0,
+    "Event: events are handed over once (2 x RoomBooked + BookingCancelled)");
+Check(new Guest(new FullName("Марія", "Шевченко"), new Email("maria@example.com"), null).DomainEvents.Single()
+    is GuestRegistered { FullName: "Марія Шевченко", Email: "maria@example.com" }, "Event: new Guest raises GuestRegistered");
 Reject(() => room.CancelBooking(booking.Id, today), "Double cancellation rejected");
 var lateRoom = new Room(new RoomNumber("103"), RoomType.Single, 1, new Money(1000));
 var soon = lateRoom.Book(guestA, new StayPeriod(D(1), D(2)), 1, today);
@@ -76,8 +96,9 @@ var roomsFile = Path.Combine(Path.GetTempPath(), $"hotel-rooms-{Guid.NewGuid():N
 var guestsOptions = new DbContextOptionsBuilder<GuestsDbContext>().UseSqlite($"Data Source={guestsFile};Pooling=False").Options;
 var roomsOptions = new DbContextOptionsBuilder<ReservationsDbContext>().UseSqlite($"Data Source={roomsFile};Pooling=False").Options;
 
-ReservationService Reservations(ReservationsDbContext r, GuestsDbContext g) =>
-    new(new SqliteRoomStore(r), new GuestVerifierAdapter(new GuestDirectory(new SqliteGuestStore(g))), clock);
+var bus = new RecordingEventBus(); // Фіксує, що й коли опубліковано, без реальних споживачів.
+ReservationService Reservations(ReservationsDbContext r, GuestsDbContext g, IRoomStore? store = null) =>
+    new(store ?? new SqliteRoomStore(r), new GuestVerifierAdapter(new GuestDirectory(new SqliteGuestStore(g))), bus, clock);
 
 try
 {
@@ -87,10 +108,12 @@ try
     {
         await g.Database.EnsureCreatedAsync();
         await r.Database.EnsureCreatedAsync();
-        var guests = new GuestService(new SqliteGuestStore(g));
+        var guests = new GuestService(new SqliteGuestStore(g), bus);
         guestId = (await guests.Register("Іван", "Петренко", "ivan@example.com", "+380671234567")).Id;
         await Expect<ConflictException>(() => guests.Register("Інший", "Гість", "IVAN@example.com", null),
             "Guest Registry: duplicate email rejected (409)");
+        Check(bus.Published.Count == 1 && bus.Published[0] is GuestRegistered,
+            "Event: GuestRegistered published once, rejected registration publishes nothing");
 
         var reservations = Reservations(r, g);
         roomId = (await reservations.AddRoom("201", "suite", 4, 3500)).Id;
@@ -100,6 +123,12 @@ try
         var confirmation = await reservations.Book(roomId, guestId, D(1), D(3), 2);
         Check(confirmation.GuestName == "Іван Петренко" && confirmation.Booking.TotalPrice == 7000,
             "Booking confirmation combines data of both contexts");
+        Check(bus.Published.Count == 2 && bus.Published[1] is RoomBooked e && e.BookingId == confirmation.Booking.Id,
+            "Event: RoomBooked published after the booking is saved");
+        var failingSave = Reservations(r, g, new ConflictOnSaveStore(new SqliteRoomStore(r)));
+        await Expect<ConflictException>(() => failingSave.Book(roomId, guestId, D(20), D(22), 1),
+            "Save conflict is reported (409)");
+        Check(bus.Published.Count == 2, "Event: nothing is published when saving fails");
     }
     await using (var g = new GuestsDbContext(guestsOptions))
     await using (var r = new ReservationsDbContext(roomsOptions))
@@ -134,7 +163,90 @@ finally
 {
     foreach (var f in new[] { guestsFile, roomsFile }) if (File.Exists(f)) File.Delete(f);
 }
+
+// ---------- Event-Driven: справжня шина й обробники з DI-контейнера (як у WebApi) ----------
+var dataDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"hotel-events-{Guid.NewGuid():N}")).FullName;
+try
+{
+    var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
+    services.AddScoped<IEventHandler<RoomBooked>, FailingHandler>(); // Споживач, що завжди падає.
+    services.AddInfrastructure(dataDir).AddApplication();
+    await using var provider = services.BuildServiceProvider();
+    HotelManagement.Infrastructure.DependencyInjection.InitializeDatabases(provider);
+
+    using var scope = provider.CreateScope();
+    var sp = scope.ServiceProvider;
+    var sent = sp.GetRequiredService<ISentNotifications>();
+    var statistics = sp.GetRequiredService<BookingStatistics>();
+    var maria = await sp.GetRequiredService<GuestService>().Register("Марія", "Шевченко", "maria@example.com", null);
+    Check(sent.Recent(10) is [{ Trigger: "GuestRegistered", To: "maria@example.com" }],
+        "GuestRegistered > welcome message sent");
+
+    var reservations = sp.GetRequiredService<ReservationService>();
+    var suite = (await reservations.ListRooms()).Single(x => x.Number == "201");
+    var confirmed = await reservations.Book(suite.Id, maria.Id, D(5), D(7), 2);
+    Check(confirmed.Booking.Status == "Confirmed" && FailingHandler.Calls == 1,
+        "Failing consumer is isolated: booking still succeeds");
+    var letter = sent.Recent(1).Single();
+    Check(letter is { Trigger: "RoomBooked", To: "maria@example.com" } && letter.Body.Contains("7000 UAH"),
+        "RoomBooked > confirmation sent to the e-mail from Guest Registry");
+    Check(statistics.Snapshot() is { Bookings: 1, BookedNights: 2 } s && s.Revenue["UAH"] == 7000,
+        "RoomBooked > statistics projection updated");
+
+    await Expect<DomainRuleException>(() => reservations.Book(suite.Id, maria.Id, D(6), D(8), 1), "Overlapping booking rejected");
+    Check(sent.Recent(10).Count == 2 && statistics.Snapshot().Bookings == 1, "Rejected booking triggers no consumer");
+
+    await reservations.CancelBooking(suite.Id, confirmed.Booking.Id);
+    Check(sent.Recent(1).Single() is { Trigger: "BookingCancelled", To: "maria@example.com" },
+        "BookingCancelled > cancellation notice sent");
+    Check(statistics.Snapshot() is { Cancellations: 1, ActiveBookings: 0, BookedNights: 0 } c && c.Revenue["UAH"] == 0,
+        "BookingCancelled > statistics corrected");
+
+    var producerDependencies = new[] { typeof(ReservationService), typeof(GuestService) }
+        .SelectMany(t => t.GetConstructors().Single().GetParameters()).Select(p => p.ParameterType).ToArray();
+    Check(producerDependencies.Contains(typeof(IEventBus)) && !producerDependencies.Any(t =>
+            t.Namespace is "HotelManagement.Application.Notifications" or "HotelManagement.Application.Statistics"
+            || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IEventHandler<>))),
+        "Producers depend only on IEventBus, not on consumers");
+}
+finally
+{
+    SqliteConnection.ClearAllPools();
+    Directory.Delete(dataDir, recursive: true);
+}
 Console.WriteLine($"All {passed} checks passed.");
+
+/// <summary>Шина-заглушка: лише запам'ятовує опубліковані події.</summary>
+sealed class RecordingEventBus : IEventBus
+{
+    public List<object> Published { get; } = [];
+    public Task PublishAsync<TEvent>(TEvent evt, CancellationToken ct) where TEvent : class
+    {
+        Published.Add(evt);
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Споживач, який завжди падає: перевіряє, що збій однієї реакції не ламає решту.</summary>
+sealed class FailingHandler : IEventHandler<RoomBooked>
+{
+    public static int Calls;
+    public Task HandleAsync(RoomBooked evt, CancellationToken ct)
+    {
+        Calls++;
+        throw new InvalidOperationException("Consumer is down.");
+    }
+}
+
+/// <summary>Сховище, у якого збереження завжди завершується конфліктом версій.</summary>
+sealed class ConflictOnSaveStore(IRoomStore inner) : IRoomStore
+{
+    public Task<IReadOnlyList<Room>> List(CancellationToken ct) => inner.List(ct);
+    public Task<Room?> Find(Guid id, CancellationToken ct) => inner.Find(id, ct);
+    public Task<bool> NumberTaken(RoomNumber number, CancellationToken ct) => inner.NumberTaken(number, ct);
+    public Task Add(Room room, CancellationToken ct) => inner.Add(room, ct);
+    public Task Save(CancellationToken ct) => throw new ConflictException("Кімната одночасно змінилася.");
+}
 
 /// <summary>Фіксований "сьогодні" для відтворюваних перевірок.</summary>
 sealed class FixedClock(DateOnly today) : TimeProvider
