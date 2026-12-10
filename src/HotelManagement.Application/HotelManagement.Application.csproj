@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Сценарії використання: знають Domain, але не знають, як і де зберігаються дані. -->
+  <ItemGroup>
+    <ProjectReference Include="../HotelManagement.Domain/HotelManagement.Domain.csproj" />
+  </ItemGroup>
+</Project>

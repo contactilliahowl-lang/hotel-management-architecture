@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Консольні перевірки Domain, Application та інтеграції з SQLite. -->
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/HotelManagement.Infrastructure/HotelManagement.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

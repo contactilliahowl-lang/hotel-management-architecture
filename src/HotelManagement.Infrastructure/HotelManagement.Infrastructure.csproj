@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Реалізує контракти Application: EF Core + SQLite, адаптери між bounded context. -->
+  <ItemGroup>
+    <ProjectReference Include="../HotelManagement.Application/HotelManagement.Application.csproj" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.11" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
+  </ItemGroup>
+</Project>

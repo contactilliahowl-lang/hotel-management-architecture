@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Зовнішній шар: HTTP, DI та точка складання (composition root). -->
+  <ItemGroup>
+    <ProjectReference Include="../HotelManagement.Application/HotelManagement.Application.csproj" />
+    <ProjectReference Include="../HotelManagement.Infrastructure/HotelManagement.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="11.0.1" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,31 @@
+using HotelManagement.Application.Reservations;
+namespace HotelManagement.WebApi;
+
+/// <summary>HTTP-адаптер контексту Reservations. Бізнес-правил тут немає - лише делегування.</summary>
+public static class ReservationEndpoints
+{
+    public static void MapReservationEndpoints(this IEndpointRouteBuilder app)
+    {
+        var rooms = app.MapGroup("/rooms").WithTags("Reservations");
+        rooms.MapGet("/", (ReservationService s, CancellationToken ct) => s.ListRooms(ct));
+        rooms.MapGet("/{id:guid}", (Guid id, ReservationService s, CancellationToken ct) => s.GetRoom(id, ct));
+        rooms.MapGet("/available", (DateOnly checkIn, DateOnly checkOut, int? guests, ReservationService s,
+            CancellationToken ct) => s.FindAvailable(checkIn, checkOut, guests ?? 1, ct));
+        rooms.MapPost("/", async (AddRoomRequest r, ReservationService s, CancellationToken ct) =>
+        {
+            var room = await s.AddRoom(r.Number, r.Type, r.Capacity, r.PricePerNight, ct);
+            return Results.Created($"/rooms/{room.Id}", room);
+        });
+        rooms.MapPost("/{id:guid}/bookings", async (Guid id, BookRoomRequest r, ReservationService s,
+            CancellationToken ct) =>
+        {
+            var confirmation = await s.Book(id, r.GuestId, r.CheckIn, r.CheckOut, r.GuestsCount, ct);
+            return Results.Created($"/rooms/{id}", confirmation);
+        });
+        rooms.MapPost("/{id:guid}/bookings/{bookingId:guid}/cancel", (Guid id, Guid bookingId,
+            ReservationService s, CancellationToken ct) => s.CancelBooking(id, bookingId, ct));
+    }
+}
+
+public sealed record AddRoomRequest(string? Number, string? Type, int Capacity, decimal PricePerNight);
+public sealed record BookRoomRequest(Guid GuestId, DateOnly CheckIn, DateOnly CheckOut, int GuestsCount);
