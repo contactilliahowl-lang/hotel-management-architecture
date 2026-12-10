@@ -1,0 +1,2 @@
+# Helper scripts are not counted in GitHub language stats
+*.ps1 linguist-documentation
