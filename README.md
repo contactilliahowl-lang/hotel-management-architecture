@@ -12,6 +12,7 @@ ASP.NET Core, .NET 10, EF Core, SQLite.
 | 2 | Event-Driven Design | [звіт](reports/PZ2%20-%20Event-Driven%20Design.docx) |
 | 3 | Принципи SOLID | [звіт](reports/PZ3%20-%20Принципи%20SOLID.docx) |
 | 4 | Dependency Injection | [звіт](reports/PZ4%20-%20Dependency%20Injection.docx) |
+| 5 | Repository та Unit of Work | [звіт](reports/PZ5%20-%20Repository%20та%20Unit%20of%20Work.docx) |
 
 ## Структура
 

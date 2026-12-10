@@ -14,6 +14,7 @@ using HotelManagement.Infrastructure;
 using HotelManagement.Infrastructure.Events;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
+using HotelManagement.Infrastructure.Persistence;
 using HotelManagement.Infrastructure.Reservations;
 using HotelManagement.Infrastructure.Statistics;
 using Microsoft.Data.Sqlite;
@@ -21,7 +22,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 // Консольні перевірки: 1) Domain без БД і HTTP; 2) сценарії Application зі SQLite; 3) взаємодія контекстів;
-// 4) подієво-орієнтована взаємодія: доменні події, шина, незалежні обробники.
+// 4) подієво-орієнтована взаємодія; 5) SOLID; 6) DI; 7) Repository та Unit of Work.
 var passed = 0;
 void Check(bool condition, string name)
 {
@@ -101,11 +102,11 @@ var roomsOptions = new DbContextOptionsBuilder<ReservationsDbContext>().UseSqlit
 var bus = new RecordingEventBus(); // Фіксує, що й коли опубліковано, без реальних споживачів.
 // Без контейнера залежності передаються вручну через конструктор - так само легко підставити заглушки.
 var mapper = new RoomMapper();
-RoomCatalogService Catalog(ReservationsDbContext r) => new(new SqliteRoomStore(r), mapper);
-RoomAvailabilityService Availability(ReservationsDbContext r) => new(new SqliteRoomStore(r), mapper);
-BookingService Bookings(ReservationsDbContext r, GuestsDbContext g, IRoomStore? store = null) =>
-    new(store ?? new SqliteRoomStore(r), new GuestVerifierAdapter(new GuestDirectory(new SqliteGuestStore(g))), bus,
-        mapper, clock);
+RoomCatalogService Catalog(ReservationsDbContext r) => new(new RoomRepository(r), new ReservationsUnitOfWork(r), mapper);
+RoomAvailabilityService Availability(ReservationsDbContext r) => new(new RoomRepository(r), mapper);
+BookingService Bookings(ReservationsDbContext r, GuestsDbContext g, IReservationsUnitOfWork? unitOfWork = null) =>
+    new(new RoomRepository(r), unitOfWork ?? new ReservationsUnitOfWork(r),
+        new GuestVerifierAdapter(new GuestDirectory(new GuestRepository(g))), bus, mapper, clock);
 
 try
 {
@@ -115,7 +116,7 @@ try
     {
         await g.Database.EnsureCreatedAsync();
         await r.Database.EnsureCreatedAsync();
-        var guests = new GuestService(new SqliteGuestStore(g), bus);
+        var guests = new GuestService(new GuestRepository(g), new GuestRegistryUnitOfWork(g), bus);
         guestId = (await guests.Register("Іван", "Петренко", "ivan@example.com", "+380671234567")).Id;
         await Expect<ConflictException>(() => guests.Register("Інший", "Гість", "IVAN@example.com", null),
             "Guest Registry: duplicate email rejected (409)");
@@ -133,7 +134,7 @@ try
             "Booking confirmation combines data of both contexts");
         Check(bus.Published.Count == 2 && bus.Published[1] is RoomBooked e && e.BookingId == confirmation.Booking.Id,
             "Event: RoomBooked published after the booking is saved");
-        var failingSave = Bookings(r, g, new ConflictOnSaveStore(new SqliteRoomStore(r)));
+        var failingSave = Bookings(r, g, new ConflictOnCommitUnitOfWork());
         await Expect<ConflictException>(() => failingSave.Book(roomId, guestId, D(20), D(22), 1),
             "Save conflict is reported (409)");
         Check(bus.Published.Count == 2, "Event: nothing is published when saving fails");
@@ -155,14 +156,13 @@ try
     // Два запити одночасно прочитали кімнату й бронюють ті самі дати.
     await using var first = new ReservationsDbContext(roomsOptions);
     await using var second = new ReservationsDbContext(roomsOptions);
-    var firstStore = new SqliteRoomStore(first);
-    var secondStore = new SqliteRoomStore(second);
-    var copy1 = (await firstStore.Find(roomId, default))!;
-    var copy2 = (await secondStore.Find(roomId, default))!;
+    var copy1 = (await new RoomRepository(first).GetById(roomId, default))!;
+    var copy2 = (await new RoomRepository(second).GetById(roomId, default))!;
     copy1.Book(Guid.NewGuid(), new StayPeriod(D(10), D(12)), 1, today);
     copy2.Book(Guid.NewGuid(), new StayPeriod(D(10), D(12)), 1, today);
-    await firstStore.Save(default);
-    await Expect<ConflictException>(() => secondStore.Save(default), "Concurrent double booking rejected (409)");
+    await new ReservationsUnitOfWork(first).Commit(default);
+    await Expect<ConflictException>(() => new ReservationsUnitOfWork(second).Commit(default),
+        "Concurrent double booking rejected (409)");
     await using var verify = new ReservationsDbContext(roomsOptions);
     Check((await verify.Rooms.Include(x => x.Bookings).SingleAsync(x => x.Id == roomId)).Bookings.Count == 2,
         "Failed concurrent save leaves no extra booking");
@@ -226,8 +226,8 @@ try
               .All(t => sp.GetService(t) is not null),
         "SRP: ReservationService split into catalog, availability and booking services");
     Type[] Deps(Type t) => t.GetConstructors().Single().GetParameters().Select(p => p.ParameterType).ToArray();
-    Check(Deps(typeof(RoomCatalogService)).SequenceEqual([typeof(IRoomStore), typeof(IRoomMapper)])
-          && Deps(typeof(RoomAvailabilityService)).SequenceEqual([typeof(IRoomStore), typeof(IRoomMapper)]),
+    Check(Deps(typeof(RoomCatalogService)).SequenceEqual([typeof(IRoomRepository), typeof(IReservationsUnitOfWork), typeof(IRoomMapper)])
+          && Deps(typeof(RoomAvailabilityService)).SequenceEqual([typeof(IRoomRepository), typeof(IRoomMapper)]),
         "SRP: read and catalog services need neither event bus, Guest Registry nor clock");
     var registered = new ServiceCollection().AddApplication()
         .Select(d => d.ImplementationType).OfType<Type>().Distinct().ToArray();
@@ -252,15 +252,15 @@ try
     Check(valid, "DI: container validates every registration and lifetime on build");
     ServiceLifetime Lifetime(Type t) => services.Last(d => d.ServiceType == t).Lifetime;
     Check(Lifetime(typeof(IRoomMapper)) == ServiceLifetime.Transient
-          && new[] { typeof(BookingService), typeof(IRoomStore), typeof(IEventBus), typeof(GuestsDbContext) }
+          && new[] { typeof(BookingService), typeof(IRoomRepository), typeof(IEventBus), typeof(GuestsDbContext) }
               .All(t => Lifetime(t) == ServiceLifetime.Scoped)
           && new[] { typeof(TimeProvider), typeof(INotificationSender), typeof(IBookingStatisticsReader) }
               .All(t => Lifetime(t) == ServiceLifetime.Singleton),
-        "DI: lifetimes - Transient mapper, Scoped stores/services/bus, Singleton clock/channel/statistics");
+        "DI: lifetimes - Transient mapper, Scoped repositories/services/bus, Singleton clock/channel/statistics");
     using (var other = provider.CreateScope())
-        Check(ReferenceEquals(sp.GetRequiredService<IRoomStore>(), sp.GetRequiredService<IRoomStore>())
-              && !ReferenceEquals(sp.GetRequiredService<IRoomStore>(), other.ServiceProvider.GetRequiredService<IRoomStore>()),
-            "DI: Scoped - one store per request, a new one for the next request");
+        Check(ReferenceEquals(sp.GetRequiredService<IRoomRepository>(), sp.GetRequiredService<IRoomRepository>())
+              && !ReferenceEquals(sp.GetRequiredService<IRoomRepository>(), other.ServiceProvider.GetRequiredService<IRoomRepository>()),
+            "DI: Scoped - one repository per request, a new one for the next request");
     Check(!ReferenceEquals(sp.GetRequiredService<IRoomMapper>(), sp.GetRequiredService<IRoomMapper>()),
         "DI: Transient - a new mapper on every resolution");
 
@@ -288,6 +288,73 @@ try
         await Expect<Microsoft.Extensions.Options.OptionsValidationException>(() =>
                 Task.FromResult(bad.GetRequiredService<Microsoft.Extensions.Options.IOptions<StorageOptions>>().Value),
             "DI: storage folder comes from validated options - a missing folder is rejected");
+    // ---------- Repository та Unit of Work ----------
+    Type[] repositoryContracts = [typeof(IRoomRepository), typeof(IGuestRepository)];
+    Check(repositoryContracts.All(t => !typeof(IUnitOfWork).IsAssignableFrom(t)
+              && !t.GetMethods().Any(m => m.Name is "Save" or "Commit" or "SaveChanges")),
+        "Repository: repositories only collect aggregates, saving belongs to Unit of Work");
+    var leakedTypes = repositoryContracts.SelectMany(t => t.GetMethods())
+        .SelectMany(m => m.GetParameters().Select(p => p.ParameterType).Append(m.ReturnType))
+        .Where(t => t.FullName?.Contains("Queryable") == true || t.FullName?.Contains("EntityFramework") == true).ToArray();
+    Check(leakedTypes.Length == 0 && !applicationAssembly.GetReferencedAssemblies()
+              .Any(a => a.Name!.StartsWith("Microsoft.EntityFrameworkCore")),
+        "Repository: no ORM details leak into Application (no EF Core reference, no IQueryable)");
+    var operationDeps = new[] { typeof(BookingService), typeof(RoomCatalogService), typeof(GuestService) }.SelectMany(Deps).ToArray();
+    Check(operationDeps.Contains(typeof(IReservationsUnitOfWork)) && operationDeps.Contains(typeof(IGuestRegistryUnitOfWork))
+          && !operationDeps.Any(t => typeof(Microsoft.EntityFrameworkCore.DbContext).IsAssignableFrom(t)),
+        "Unit of Work: Application services depend on repository and Unit of Work abstractions only");
+
+    async Task<Room?> Find(Guid id) // свіжий запит: бачить лише те, що зафіксовано в БД
+    {
+        using var fresh = provider.CreateScope();
+        return await fresh.ServiceProvider.GetRequiredService<IRoomRepository>().GetById(id, default);
+    }
+    async Task<Room> Reload(Guid id) => (await Find(id))!;
+    using (var draft = provider.CreateScope())
+    {
+        var repository = draft.ServiceProvider.GetRequiredService<IRoomRepository>();
+        var penthouse = new Room(new RoomNumber("301"), RoomType.Suite, 4, new Money(5000));
+        repository.Add(penthouse);
+        var visibleBefore = await Find(penthouse.Id) is not null;
+        await draft.ServiceProvider.GetRequiredService<IReservationsUnitOfWork>().Commit(default);
+        Check(!visibleBefore && await Find(penthouse.Id) is not null,
+            "Unit of Work: added room is invisible until Commit, then persisted");
+    }
+
+    var rooms = (await sp.GetRequiredService<RoomCatalogService>().ListRooms()).ToDictionary(x => x.Number, x => x.Id);
+    var stay = await reservations.Book(rooms["201"], maria.Id, D(14), D(16), 2);
+    var moved = await reservations.MoveBooking(rooms["201"], stay.Booking.Id, rooms["102"]);
+    var (from, to) = (await Reload(rooms["201"]), await Reload(rooms["102"]));
+    Check(!from.Bookings.Single(b => b.Id == stay.Booking.Id).IsActive && moved.RoomNumber == "102"
+          && to.Bookings.Single(b => b.Id == moved.Booking.Id) is { IsActive: true, GuestsCount: 2 } m
+          && m.Period.CheckIn == D(14) && m.Period.CheckOut == D(16),
+        "Unit of Work: moving a booking changes two rooms in one Commit");
+    Check(sent.Recent(2) is [{ Trigger: "RoomBooked" }, { Trigger: "BookingCancelled" }],
+        "Unit of Work: events of both rooms are published after the Commit");
+
+    await reservations.Book(rooms["101"], maria.Id, D(14), D(16), 1); // кімната 101 зайнята на ті самі дати
+    await Expect<DomainRuleException>(() => reservations.MoveBooking(rooms["102"], moved.Booking.Id, rooms["101"]),
+        "Unit of Work: move into an occupied room is rejected");
+    Check((await Reload(rooms["102"])).Bookings.Single(b => b.Id == moved.Booking.Id).IsActive
+          && (await Reload(rooms["101"])).Bookings.Count == 1,
+        "Unit of Work: a rejected move commits nothing (booking stays in its room)");
+
+    // Збій під час Commit: друга кімната змінилася паралельно - транзакція відкочує і першу кімнату.
+    using (var request = provider.CreateScope())
+    {
+        var repository = request.ServiceProvider.GetRequiredService<IRoomRepository>();
+        var source = (await repository.GetById(rooms["102"], default))!;
+        var target = (await repository.GetById(rooms["201"], default))!;
+        source.CancelBooking(moved.Booking.Id, today);
+        target.Book(maria.Id, new StayPeriod(D(14), D(16)), 2, today);
+        using (var concurrent = provider.CreateScope()) // інший запит встиг забронювати кімнату 201
+            await concurrent.ServiceProvider.GetRequiredService<BookingService>().Book(rooms["201"], maria.Id, D(20), D(21), 1);
+        await Expect<ConflictException>(() => request.ServiceProvider.GetRequiredService<IReservationsUnitOfWork>().Commit(default),
+            "Unit of Work: a concurrency failure at Commit is reported (409)");
+    }
+    Check((await Reload(rooms["102"])).Bookings.Single(b => b.Id == moved.Booking.Id).IsActive
+          && (await Reload(rooms["201"])).Bookings.Count(b => b.IsActive) == 1,
+        "Unit of Work: failed Commit rolls back the whole operation (first room unchanged too)");
 }
 finally
 {
@@ -318,14 +385,10 @@ sealed class FailingHandler : IEventHandler<RoomBooked>
     }
 }
 
-/// <summary>Сховище, у якого збереження завжди завершується конфліктом версій.</summary>
-sealed class ConflictOnSaveStore(IRoomStore inner) : IRoomStore
+/// <summary>Unit of Work, у якого фіксація змін завжди завершується конфліктом версій.</summary>
+sealed class ConflictOnCommitUnitOfWork : IReservationsUnitOfWork
 {
-    public Task<IReadOnlyList<Room>> List(CancellationToken ct) => inner.List(ct);
-    public Task<Room?> Find(Guid id, CancellationToken ct) => inner.Find(id, ct);
-    public Task<bool> NumberTaken(RoomNumber number, CancellationToken ct) => inner.NumberTaken(number, ct);
-    public Task Add(Room room, CancellationToken ct) => inner.Add(room, ct);
-    public Task Save(CancellationToken ct) => throw new ConflictException("Кімната одночасно змінилася.");
+    public Task Commit(CancellationToken ct) => throw new ConflictException("Кімната одночасно змінилася.");
 }
 
 /// <summary>Фіксований "сьогодні" для відтворюваних перевірок.</summary>

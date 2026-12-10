@@ -1,7 +1,11 @@
 namespace HotelManagement.Application.Common;
 
-/// <summary>Фіксує всі зміни сценарію однією операцією. Реалізація - в Infrastructure.</summary>
+/// <summary>
+/// Unit of Work: фіксує всі зміни однієї бізнес-операції атомарно - або всі, або жодної.
+/// Репозиторії лише додають і змінюють агрегати; зберігає їх тільки Unit of Work.
+/// Інтерфейс належить Application, реалізація (EF Core) - Infrastructure.
+/// </summary>
 public interface IUnitOfWork
 {
-    Task Save(CancellationToken ct);
+    Task Commit(CancellationToken ct);
 }

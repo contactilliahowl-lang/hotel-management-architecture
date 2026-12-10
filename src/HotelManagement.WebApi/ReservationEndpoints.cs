@@ -27,8 +27,11 @@ public static class ReservationEndpoints
         });
         rooms.MapPost("/{id:guid}/bookings/{bookingId:guid}/cancel", (Guid id, Guid bookingId,
             BookingService s, CancellationToken ct) => s.CancelBooking(id, bookingId, ct));
+        rooms.MapPost("/{id:guid}/bookings/{bookingId:guid}/move", (Guid id, Guid bookingId, MoveBookingRequest r,
+            BookingService s, CancellationToken ct) => s.MoveBooking(id, bookingId, r.TargetRoomId, ct));
     }
 }
 
 public sealed record AddRoomRequest(string? Number, string? Type, int Capacity, decimal PricePerNight);
 public sealed record BookRoomRequest(Guid GuestId, DateOnly CheckIn, DateOnly CheckOut, int GuestsCount);
+public sealed record MoveBookingRequest(Guid TargetRoomId);

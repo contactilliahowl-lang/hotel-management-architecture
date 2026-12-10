@@ -8,6 +8,7 @@ using HotelManagement.Infrastructure.Events;
 using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
 using HotelManagement.Infrastructure.Notifications;
+using HotelManagement.Infrastructure.Persistence;
 using HotelManagement.Infrastructure.Reservations;
 using HotelManagement.Infrastructure.Statistics;
 using Microsoft.EntityFrameworkCore;
@@ -36,12 +37,16 @@ public static class DependencyInjection
             o.UseSqlite(sp.GetRequiredService<IOptions<StorageOptions>>().Value.ConnectionString("reservations.db")));
         services.AddScoped<DatabaseInitializer>();
 
-        services.AddScoped<IGuestStore, SqliteGuestStore>();
-        services.AddScoped<IRoomStore, SqliteRoomStore>();
+        // Repository та Unit of Work - Scoped: у межах запиту репозиторії і Unit of Work контексту
+        // працюють з одним DbContext, тому Commit фіксує всі зміни операції однією транзакцією.
+        services.AddScoped<IGuestRepository, GuestRepository>();
+        services.AddScoped<IGuestRegistryUnitOfWork, GuestRegistryUnitOfWork>();
+        services.AddScoped<IRoomRepository, RoomRepository>();
+        services.AddScoped<IReservationsUnitOfWork, ReservationsUnitOfWork>();
         services.AddScoped<IGuestVerifier, GuestVerifierAdapter>();
 
         // Шина подій: по диспетчеру на кожен тип доменної події. Scoped, бо обробники залежать від
-        // Scoped-сховищ: Singleton-шина "захопила" б їх назавжди (captive dependency).
+        // Scoped-репозиторіїв: Singleton-шина "захопила" б їх назавжди (captive dependency).
         services.AddScoped<IEventBus, InProcessEventBus>();
         foreach (var eventType in typeof(IDomainEvent).Assembly.GetTypes()
                      .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IDomainEvent).IsAssignableFrom(t)))
