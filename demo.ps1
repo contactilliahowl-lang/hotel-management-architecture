@@ -65,7 +65,7 @@ Write-Host "11. Перенесення в ту саму кімнату: очік
 Send Post "/rooms/$($target.id)/bookings/$($moved.booking.id)/move" @{ targetRoomId = $target.id }
 Next-Step
 Write-Host "12. Скасовуємо перенесене бронювання: подія BookingCancelled" -ForegroundColor Cyan
-(Send Post "/rooms/$($target.id)/bookings/$($moved.booking.id)/cancel").bookings | Format-Table checkIn, checkOut, status
+Send Post "/rooms/$($target.id)/bookings/$($moved.booking.id)/cancel" | Format-List roomNumber, checkIn, checkOut, status
 (Send Get '/notifications?take=3') | Format-List trigger, to, subject
 Next-Step
 Write-Host "13. Статистика, зібрана з подій RoomBooked / BookingCancelled" -ForegroundColor Cyan

@@ -8,7 +8,7 @@ internal static class HomePage
         <h1>Hotel Management API працює</h1>
         <p>Clean Architecture + DDD. Bounded contexts: <b>Reservations</b> та <b>Guest Registry</b>.<br>Event-Driven: RoomBooked, BookingCancelled, GuestRegistered.</p>
         <ul>
-          <li><a href="/rooms">GET /rooms</a> - кімнати з бронюваннями</li>
+          <li><a href="/rooms">GET /rooms</a> - список кімнат (бронювання - у картці GET /rooms/{id})</li>
           <li><a href="/guests">GET /guests</a> - зареєстровані гості</li>
           <li>GET /rooms/available?checkIn=YYYY-MM-DD&amp;checkOut=YYYY-MM-DD&amp;guests=2</li>
           <li><a href="/notifications">GET /notifications</a> - повідомлення, надіслані обробниками подій</li>

@@ -16,6 +16,7 @@ public static class DependencyInjection
         // Guest Registry
         services.AddScoped<GuestService>();
         services.AddScoped<IGuestDirectory, GuestDirectory>();
+        services.AddTransient<IGuestMapper, GuestMapper>(); // мапінг Guest > DTO, без стану
         // Reservations: окремий сервіс на кожну відповідальність (SRP)
         services.AddScoped<RoomCatalogService>();
         services.AddScoped<RoomAvailabilityService>();

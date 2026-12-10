@@ -6,14 +6,16 @@ namespace HotelManagement.Application.Reservations;
 /// </summary>
 public sealed class RoomAvailabilityService(IRoomRepository rooms, IRoomMapper mapper)
 {
-    public async Task<IReadOnlyList<AvailableRoomDto>> FindAvailable(DateOnly checkIn, DateOnly checkOut,
-        int guestsCount, CancellationToken ct = default)
+    public async Task<IReadOnlyList<AvailableRoomDto>> FindAvailable(FindAvailableRoomsQuery query,
+        CancellationToken ct = default)
     {
-        var period = new StayPeriod(checkIn, checkOut);
+        ArgumentNullException.ThrowIfNull(query);
+        var period = new StayPeriod(query.CheckIn, query.CheckOut);
+        var guestsCount = query.Guests ?? 1;
         return (await rooms.GetAll(ct))
             .Where(r => r.Capacity >= guestsCount && r.IsAvailable(period))
             .OrderBy(r => r.PricePerNight.Amount)
-            .Select(r => mapper.ToAvailableDto(r, period))
+            .Select(r => mapper.ToAvailable(r, period))
             .ToArray();
     }
 }

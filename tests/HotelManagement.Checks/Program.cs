@@ -20,9 +20,10 @@ using HotelManagement.Infrastructure.Statistics;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using System.Reflection;
 
 // Консольні перевірки: 1) Domain без БД і HTTP; 2) сценарії Application зі SQLite; 3) взаємодія контекстів;
-// 4) подієво-орієнтована взаємодія; 5) SOLID; 6) DI; 7) Repository та Unit of Work.
+// 4) подієво-орієнтована взаємодія; 5) SOLID; 6) DI; 7) Repository та Unit of Work; 8) DTO та мапінг.
 var passed = 0;
 void Check(bool condition, string name)
 {
@@ -116,26 +117,26 @@ try
     {
         await g.Database.EnsureCreatedAsync();
         await r.Database.EnsureCreatedAsync();
-        var guests = new GuestService(new GuestRepository(g), new GuestRegistryUnitOfWork(g), bus);
-        guestId = (await guests.Register("Іван", "Петренко", "ivan@example.com", "+380671234567")).Id;
-        await Expect<ConflictException>(() => guests.Register("Інший", "Гість", "IVAN@example.com", null),
+        var guests = new GuestService(new GuestRepository(g), new GuestRegistryUnitOfWork(g), bus, new GuestMapper());
+        guestId = (await guests.Register(new("Іван", "Петренко", "ivan@example.com", "+380671234567"))).Id;
+        await Expect<ConflictException>(() => guests.Register(new("Інший", "Гість", "IVAN@example.com", null)),
             "Guest Registry: duplicate email rejected (409)");
         Check(bus.Published.Count == 1 && bus.Published[0] is GuestRegistered,
             "Event: GuestRegistered published once, rejected registration publishes nothing");
 
         var catalog = Catalog(r);
         var reservations = Bookings(r, g);
-        roomId = (await catalog.AddRoom("201", "suite", 4, 3500)).Id;
-        await Expect<ConflictException>(() => catalog.AddRoom("201", "single", 1, 900), "Duplicate room number rejected");
-        await Expect<ApplicationRuleException>(() => reservations.Book(roomId, Guid.NewGuid(), D(1), D(3), 2),
+        roomId = (await catalog.AddRoom(new("201", "suite", 4, 3500))).Id;
+        await Expect<ConflictException>(() => catalog.AddRoom(new("201", "single", 1, 900)), "Duplicate room number rejected");
+        await Expect<ApplicationRuleException>(() => reservations.Book(roomId, new(Guid.NewGuid(), D(1), D(3), 2)),
             "Reservations asks Guest Registry: unknown guest cannot book");
-        var confirmation = await reservations.Book(roomId, guestId, D(1), D(3), 2);
+        var confirmation = await reservations.Book(roomId, new(guestId, D(1), D(3), 2));
         Check(confirmation.GuestName == "Іван Петренко" && confirmation.Booking.TotalPrice == 7000,
             "Booking confirmation combines data of both contexts");
         Check(bus.Published.Count == 2 && bus.Published[1] is RoomBooked e && e.BookingId == confirmation.Booking.Id,
             "Event: RoomBooked published after the booking is saved");
         var failingSave = Bookings(r, g, new ConflictOnCommitUnitOfWork());
-        await Expect<ConflictException>(() => failingSave.Book(roomId, guestId, D(20), D(22), 1),
+        await Expect<ConflictException>(() => failingSave.Book(roomId, new(guestId, D(20), D(22), 1)),
             "Save conflict is reported (409)");
         Check(bus.Published.Count == 2, "Event: nothing is published when saving fails");
     }
@@ -146,10 +147,10 @@ try
         var saved = await Catalog(r).GetRoom(roomId);
         Check(saved.Bookings.Length == 1 && saved.Bookings[0].CheckIn == D(1) && saved.Bookings[0].Status == "Confirmed",
             "Room and bookings survive a new DbContext");
-        await Expect<DomainRuleException>(() => reservations.Book(roomId, guestId, D(2), D(4), 1),
+        await Expect<DomainRuleException>(() => reservations.Book(roomId, new(guestId, D(2), D(4), 1)),
             "Domain rules hold after rehydration");
-        Check((await Availability(r).FindAvailable(D(1), D(3), 1)).Count == 0, "Booked room is not listed as available");
-        Check((await Availability(r).FindAvailable(D(3), D(5), 1)).Count == 1, "Room is available after check-out");
+        Check((await Availability(r).FindAvailable(new(D(1), D(3), 1))).Count == 0, "Booked room is not listed as available");
+        Check((await Availability(r).FindAvailable(new(D(3), D(5), 1))).Count == 1, "Room is available after check-out");
         await Expect<RoomNotFoundException>(() => Catalog(r).GetRoom(Guid.NewGuid()), "Missing room reported (404)");
     }
 
@@ -188,13 +189,13 @@ try
     var sp = scope.ServiceProvider;
     var sent = sp.GetRequiredService<ISentNotifications>();
     var statistics = sp.GetRequiredService<IBookingStatisticsReader>();
-    var maria = await sp.GetRequiredService<GuestService>().Register("Марія", "Шевченко", "maria@example.com", null);
+    var maria = await sp.GetRequiredService<GuestService>().Register(new("Марія", "Шевченко", "maria@example.com", null));
     Check(sent.Recent(10) is [{ Trigger: "GuestRegistered", To: "maria@example.com" }],
         "GuestRegistered > welcome message sent");
 
     var reservations = sp.GetRequiredService<BookingService>();
     var suite = (await sp.GetRequiredService<RoomCatalogService>().ListRooms()).Single(x => x.Number == "201");
-    var confirmed = await reservations.Book(suite.Id, maria.Id, D(5), D(7), 2);
+    var confirmed = await reservations.Book(suite.Id, new(maria.Id, D(5), D(7), 2));
     Check(confirmed.Booking.Status == "Confirmed" && FailingHandler.Calls == 1,
         "Failing consumer is isolated: booking still succeeds");
     var letter = sent.Recent(1).Single();
@@ -203,7 +204,7 @@ try
     Check((await statistics.GetSnapshot(default)) is { Bookings: 1, BookedNights: 2 } s && s.Revenue["UAH"] == 7000,
         "RoomBooked > statistics projection updated");
 
-    await Expect<DomainRuleException>(() => reservations.Book(suite.Id, maria.Id, D(6), D(8), 1), "Overlapping booking rejected");
+    await Expect<DomainRuleException>(() => reservations.Book(suite.Id, new(maria.Id, D(6), D(8), 1)), "Overlapping booking rejected");
     Check(sent.Recent(10).Count == 2 && (await statistics.GetSnapshot(default)).Bookings == 1, "Rejected booking triggers no consumer");
 
     await reservations.CancelBooking(suite.Id, confirmed.Booking.Id);
@@ -322,18 +323,18 @@ try
     }
 
     var rooms = (await sp.GetRequiredService<RoomCatalogService>().ListRooms()).ToDictionary(x => x.Number, x => x.Id);
-    var stay = await reservations.Book(rooms["201"], maria.Id, D(14), D(16), 2);
-    var moved = await reservations.MoveBooking(rooms["201"], stay.Booking.Id, rooms["102"]);
+    var stay = await reservations.Book(rooms["201"], new(maria.Id, D(14), D(16), 2));
+    var moved = await reservations.MoveBooking(rooms["201"], stay.Booking.Id, new(rooms["102"]));
     var (from, to) = (await Reload(rooms["201"]), await Reload(rooms["102"]));
-    Check(!from.Bookings.Single(b => b.Id == stay.Booking.Id).IsActive && moved.RoomNumber == "102"
+    Check(!from.Bookings.Single(b => b.Id == stay.Booking.Id).IsActive && moved.ToRoomNumber == "102" && moved.FromRoomNumber == "201"
           && to.Bookings.Single(b => b.Id == moved.Booking.Id) is { IsActive: true, GuestsCount: 2 } m
           && m.Period.CheckIn == D(14) && m.Period.CheckOut == D(16),
         "Unit of Work: moving a booking changes two rooms in one Commit");
     Check(sent.Recent(2) is [{ Trigger: "RoomBooked" }, { Trigger: "BookingCancelled" }],
         "Unit of Work: events of both rooms are published after the Commit");
 
-    await reservations.Book(rooms["101"], maria.Id, D(14), D(16), 1); // кімната 101 зайнята на ті самі дати
-    await Expect<DomainRuleException>(() => reservations.MoveBooking(rooms["102"], moved.Booking.Id, rooms["101"]),
+    await reservations.Book(rooms["101"], new(maria.Id, D(14), D(16), 1)); // кімната 101 зайнята на ті самі дати
+    await Expect<DomainRuleException>(() => reservations.MoveBooking(rooms["102"], moved.Booking.Id, new(rooms["101"])),
         "Unit of Work: move into an occupied room is rejected");
     Check((await Reload(rooms["102"])).Bookings.Single(b => b.Id == moved.Booking.Id).IsActive
           && (await Reload(rooms["101"])).Bookings.Count == 1,
@@ -348,13 +349,73 @@ try
         source.CancelBooking(moved.Booking.Id, today);
         target.Book(maria.Id, new StayPeriod(D(14), D(16)), 2, today);
         using (var concurrent = provider.CreateScope()) // інший запит встиг забронювати кімнату 201
-            await concurrent.ServiceProvider.GetRequiredService<BookingService>().Book(rooms["201"], maria.Id, D(20), D(21), 1);
+            await concurrent.ServiceProvider.GetRequiredService<BookingService>().Book(rooms["201"], new(maria.Id, D(20), D(21), 1));
         await Expect<ConflictException>(() => request.ServiceProvider.GetRequiredService<IReservationsUnitOfWork>().Commit(default),
             "Unit of Work: a concurrency failure at Commit is reported (409)");
     }
     Check((await Reload(rooms["102"])).Bookings.Single(b => b.Id == moved.Booking.Id).IsActive
           && (await Reload(rooms["201"])).Bookings.Count(b => b.IsActive) == 1,
         "Unit of Work: failed Commit rolls back the whole operation (first room unchanged too)");
+    // ---------- DTO та мапінг між шарами ----------
+    var domainAssembly = typeof(Room).Assembly;
+    bool ExposesDomain(Type t, HashSet<Type> seen)
+    {
+        if (!seen.Add(t)) return false;
+        if (t.Assembly == domainAssembly) return true;
+        if (t.IsArray) return ExposesDomain(t.GetElementType()!, seen);
+        if (t.IsGenericType && t.GetGenericArguments().Any(a => ExposesDomain(a, seen))) return true;
+        return t.Assembly == applicationAssembly && t.GetProperties().Any(p => ExposesDomain(p.PropertyType, seen));
+    }
+    Type[] apiServices = [typeof(GuestService), typeof(RoomCatalogService), typeof(RoomAvailabilityService), typeof(BookingService)];
+    var leaks = apiServices.SelectMany(s => s.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+        .SelectMany(m => m.GetParameters().Select(p => p.ParameterType).Append(m.ReturnType).Select(t => (m, t)))
+        .Where(x => ExposesDomain(x.t, [])).Select(x => $"{x.m.DeclaringType!.Name}.{x.m.Name}").Distinct().ToArray();
+    Check(leaks.Length == 0, "DTO: services used by the API take and return only DTOs - no domain type crosses the boundary" +
+        (leaks.Length > 0 ? $" - {string.Join(", ", leaks)}" : ""));
+
+    var dtoTypes = applicationAssembly.GetTypes()
+        .Where(t => t.Name.EndsWith("Dto") || t.Name.EndsWith("Command") || t.Name.EndsWith("Query")).ToArray();
+    var behaviour = dtoTypes.SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+        .Where(m => !m.IsSpecialName && !m.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute)))
+        .Select(m => $"{t.Name}.{m.Name}")).ToArray();
+    Check(dtoTypes.Length >= 15 && dtoTypes.All(t => t.IsSealed && t.GetMethod("<Clone>$") is not null) && behaviour.Length == 0,
+        $"DTO: {dtoTypes.Length} input/output DTOs are sealed records with data only - no business logic" +
+        (behaviour.Length > 0 ? $" - {string.Join(", ", behaviour)}" : ""));
+
+    string[] Props(Type t) => t.GetProperties().Select(p => p.Name).ToArray();
+    Check(!Props(typeof(RoomListItemDto)).Intersect(["Bookings", "GuestId"]).Any() && !Props(typeof(GuestListItemDto)).Contains("Phone")
+          && Props(typeof(RoomDetailsDto)).Contains("Bookings") && Props(typeof(GuestDetailsDto)).Contains("Phone"),
+        "DTO: list views carry only what they need - no bookings or guest ids in the room list, no phone in the guest list");
+    Type Result(Type service, string method)
+    {
+        var t = service.GetMethod(method)!.ReturnType; // Task<T>
+        return t.GetGenericArguments()[0];
+    }
+    Type[] results = [Result(typeof(BookingService), "Book"), Result(typeof(BookingService), "MoveBooking"),
+        Result(typeof(BookingService), "CancelBooking"), Result(typeof(RoomCatalogService), "ListRooms"),
+        Result(typeof(RoomCatalogService), "GetRoom")];
+    Check(results.Distinct().Count() == results.Length,
+        "DTO: each operation has its own result DTO (book, move, cancel, room list, room details)");
+
+    var mapped = new Room(new RoomNumber("401"), RoomType.Double, 2, new Money(2000));
+    mapped.Book(guestA, new StayPeriod(D(1), D(3)), 2, today);
+    var dropped = mapped.Book(guestA, new StayPeriod(D(5), D(6)), 1, today);
+    mapped.CancelBooking(dropped.Id, today);
+    var roomMapper = sp.GetRequiredService<IRoomMapper>();
+    Check(roomMapper.ToListItem(mapped) is { Number: "401", Type: "Double", PricePerNight: 2000, Currency: "UAH", ActiveBookings: 1 }
+          && roomMapper.ToDetails(mapped).Bookings is [{ Status: "Confirmed", Nights: 2, TotalPrice: 4000 }, { Status: "Cancelled" }]
+          && roomMapper.ToCancelled(mapped, dropped) is { RoomNumber: "401", Status: "Cancelled" },
+        "Mapping: Value Objects, enums and totals become plain DTO fields");
+    var guestMapper = sp.GetRequiredService<IGuestMapper>();
+    var olena = new Guest(new FullName("Олена", "Коваленко"), new Email("Olena@Example.com"), "+380501112233");
+    Check(guestMapper.ToListItem(olena) is { FullName: "Олена Коваленко", Email: "olena@example.com" }
+          && guestMapper.ToDetails(olena) is { FirstName: "Олена", LastName: "Коваленко", Phone: "+380501112233" }
+          && Deps(typeof(GuestService)).Contains(typeof(IGuestMapper))
+          && !apiServices.Any(s => s.GetMethods(BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+              .Any(m => m.Name.StartsWith("ToDto"))),
+        "Mapping: Guest Registry maps through injected IGuestMapper - no private ToDto left in services");
+    await Expect<DomainRuleException>(() => sp.GetRequiredService<RoomCatalogService>().AddRoom(new AddRoomCommand("501", "single", 0, 100)),
+        "DTO: a command only carries input - domain rules still reject invalid data (capacity 0)");
 }
 finally
 {

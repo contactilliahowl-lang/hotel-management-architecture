@@ -9,22 +9,22 @@ namespace HotelManagement.Application.Reservations;
 /// </summary>
 public sealed class RoomCatalogService(IRoomRepository rooms, IReservationsUnitOfWork unitOfWork, IRoomMapper mapper)
 {
-    public async Task<IReadOnlyList<RoomDto>> ListRooms(CancellationToken ct = default) =>
-        (await rooms.GetAll(ct)).Select(mapper.ToDto).ToArray();
+    public async Task<IReadOnlyList<RoomListItemDto>> ListRooms(CancellationToken ct = default) =>
+        (await rooms.GetAll(ct)).Select(mapper.ToListItem).ToArray();
 
-    public async Task<RoomDto> GetRoom(Guid id, CancellationToken ct = default) =>
-        mapper.ToDto(await rooms.GetById(id, ct) ?? throw new RoomNotFoundException());
+    public async Task<RoomDetailsDto> GetRoom(Guid id, CancellationToken ct = default) =>
+        mapper.ToDetails(await rooms.GetById(id, ct) ?? throw new RoomNotFoundException());
 
-    public async Task<RoomDto> AddRoom(string? number, string? type, int capacity, decimal pricePerNight,
-        CancellationToken ct = default)
+    public async Task<RoomDetailsDto> AddRoom(AddRoomCommand command, CancellationToken ct = default)
     {
-        if (!Enum.TryParse<RoomType>(type, ignoreCase: true, out var roomType) || !Enum.IsDefined(roomType))
+        ArgumentNullException.ThrowIfNull(command);
+        if (!Enum.TryParse<RoomType>(command.Type, ignoreCase: true, out var roomType) || !Enum.IsDefined(roomType))
             throw new DomainRuleException($"Тип кімнати має бути одним із: {string.Join(", ", Enum.GetNames<RoomType>())}.");
-        var room = new Room(new RoomNumber(number), roomType, capacity, new Money(pricePerNight));
+        var room = new Room(new RoomNumber(command.Number), roomType, command.Capacity, new Money(command.PricePerNight));
         if (await rooms.ExistsWithNumber(room.Number, ct))
             throw new ConflictException($"Кімната з номером {room.Number} вже існує.");
         rooms.Add(room);
         await unitOfWork.Commit(ct);
-        return mapper.ToDto(room);
+        return mapper.ToDetails(room);
     }
 }
