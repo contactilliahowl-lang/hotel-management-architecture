@@ -2,7 +2,6 @@ using HotelManagement.Application.Notifications;
 using HotelManagement.Application.Statistics;
 namespace HotelManagement.WebApi;
 
-/// <summary>Результати роботи споживачів подій: відправлені повідомлення та статистика бронювань.</summary>
 public static class NotificationEndpoints
 {
     public static void MapEventConsumerEndpoints(this IEndpointRouteBuilder app)

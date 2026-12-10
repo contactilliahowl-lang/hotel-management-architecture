@@ -1,7 +1,6 @@
 using HotelManagement.Application.Guests;
 namespace HotelManagement.WebApi;
 
-/// <summary>HTTP-адаптер контексту Guest Registry: приймає і повертає лише DTO.</summary>
 public static class GuestEndpoints
 {
     public static void MapGuestEndpoints(this IEndpointRouteBuilder app)
@@ -13,8 +12,8 @@ public static class GuestEndpoints
         {
             var guest = await s.Register(command, ct);
             return TypedResults.Created($"/guests/{guest.Id}", guest);
-        });
+        }).ProducesValidationProblem();
         guests.MapPut("/{id:guid}/contacts", (Guid id, UpdateGuestContactsCommand command, GuestService s,
-            CancellationToken ct) => s.UpdateContacts(id, command, ct));
+            CancellationToken ct) => s.UpdateContacts(id, command, ct)).ProducesValidationProblem();
     }
 }

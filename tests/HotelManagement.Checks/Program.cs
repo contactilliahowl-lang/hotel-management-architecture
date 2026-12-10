@@ -16,6 +16,7 @@ using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Integration;
 using HotelManagement.Infrastructure.Reservations;
 using HotelManagement.Infrastructure.Statistics;
+using FluentValidation;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,9 +24,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 
-// Консольні перевірки: 1) Domain без БД і HTTP; 2) сценарії Application зі SQLite; 3) взаємодія контекстів;
-// 4) подієво-орієнтована взаємодія; 5) SOLID; 6) DI; 7) Repository та Unit of Work; 8) DTO та мапінг;
-// 9) межі модулів (модульний моноліт) і прототип компромісів розподіленої архітектури.
 var passed = 0;
 void Check(bool condition, string name)
 {
@@ -49,7 +47,7 @@ async Task Expect<T>(Func<Task> action, string name) where T : Exception
 var today = new DateOnly(2027, 3, 1);
 DateOnly D(int day) => today.AddDays(day);
 
-// ---------- Domain: Value Objects ----------
+// Domain: value objects
 Reject(() => new RoomNumber("  "), "Blank room number rejected");
 Check(new RoomNumber(" 101a ") == new RoomNumber("101A"), "RoomNumber: value equality and normalization");
 Reject(() => new StayPeriod(D(3), D(3)), "Check-out must be after check-in");
@@ -62,7 +60,7 @@ Reject(() => new Email("not-an-email"), "Malformed email rejected");
 Check(new Email(" Ivan@Example.COM ") == new Email("ivan@example.com"), "Email normalized to lower case");
 Reject(() => new FullName("", "Petrenko"), "Empty first name rejected");
 
-// ---------- Domain: Room aggregate ----------
+// Domain: агрегат Room
 Reject(() => new Room(new RoomNumber("1"), RoomType.Single, 0, new Money(100)), "Zero capacity rejected");
 Reject(() => new Room(new RoomNumber("1"), RoomType.Single, 1, new Money(0)), "Zero price rejected");
 var room = new Room(new RoomNumber("102"), RoomType.Double, 2, new Money(1800));
@@ -95,15 +93,14 @@ var lateRoom = new Room(new RoomNumber("103"), RoomType.Single, 1, new Money(100
 var soon = lateRoom.Book(guestA, new StayPeriod(D(1), D(2)), 1, today);
 Reject(() => lateRoom.CancelBooking(soon.Id, D(1)), "Cancellation on check-in day rejected");
 
-// ---------- Application + Infrastructure (SQLite) + взаємодія контекстів ----------
+// Application та Infrastructure (SQLite)
 var clock = new FixedClock(today);
 var guestsFile = Path.Combine(Path.GetTempPath(), $"hotel-guests-{Guid.NewGuid():N}.db");
 var roomsFile = Path.Combine(Path.GetTempPath(), $"hotel-rooms-{Guid.NewGuid():N}.db");
 var guestsOptions = new DbContextOptionsBuilder<GuestsDbContext>().UseSqlite($"Data Source={guestsFile};Pooling=False").Options;
 var roomsOptions = new DbContextOptionsBuilder<ReservationsDbContext>().UseSqlite($"Data Source={roomsFile};Pooling=False").Options;
 
-var bus = new RecordingEventBus(); // Фіксує, що й коли опубліковано, без реальних споживачів.
-// Без контейнера залежності передаються вручну через конструктор - так само легко підставити заглушки.
+var bus = new RecordingEventBus();
 var mapper = new RoomMapper();
 RoomCatalogService Catalog(ReservationsDbContext r) => new(new RoomRepository(r), new ReservationsUnitOfWork(r), mapper);
 RoomAvailabilityService Availability(ReservationsDbContext r) => new(new RoomRepository(r), mapper);
@@ -156,7 +153,6 @@ try
         await Expect<RoomNotFoundException>(() => Catalog(r).GetRoom(Guid.NewGuid()), "Missing room reported (404)");
     }
 
-    // Два запити одночасно прочитали кімнату й бронюють ті самі дати.
     await using var first = new ReservationsDbContext(roomsOptions);
     await using var second = new ReservationsDbContext(roomsOptions);
     var copy1 = (await new RoomRepository(first).GetById(roomId, default))!;
@@ -175,12 +171,12 @@ finally
     foreach (var f in new[] { guestsFile, roomsFile }) if (File.Exists(f)) File.Delete(f);
 }
 
-// ---------- Event-Driven: справжня шина й обробники з DI-контейнера (як у WebApi) ----------
+// Події
 var dataDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"hotel-events-{Guid.NewGuid():N}")).FullName;
 try
 {
     var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
-    services.AddScoped<IEventHandler<RoomBooked>, FailingHandler>(); // Споживач, що завжди падає.
+    services.AddScoped<IEventHandler<RoomBooked>, FailingHandler>();
     services.AddInfrastructure(o => o.DataDirectory = dataDir).AddApplication();
     var validate = new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true };
     await using var provider = services.BuildServiceProvider(validate);
@@ -222,7 +218,7 @@ try
             || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IEventHandler<>))),
         "Producers depend only on IEventBus, not on consumers");
 
-    // ---------- SOLID ----------
+    // SOLID
     var applicationAssembly = typeof(BookingService).Assembly;
     Check(applicationAssembly.GetType("HotelManagement.Application.Reservations.ReservationService") is null
           && new[] { typeof(RoomCatalogService), typeof(RoomAvailabilityService), typeof(BookingService) }
@@ -249,7 +245,7 @@ try
     Check(ReferenceEquals(sp.GetRequiredService<IBookingStatisticsWriter>(), statistics),
         "ISP: both contracts are served by one statistics instance");
 
-    // ---------- Dependency Injection та життєві цикли ----------
+    // Dependency Injection
     var valid = true;
     try { services.BuildServiceProvider(validate).Dispose(); } catch (AggregateException) { valid = false; }
     Check(valid, "DI: container validates every registration and lifetime on build");
@@ -269,7 +265,7 @@ try
 
     var captive = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
     captive.AddInfrastructure(o => o.DataDirectory = dataDir).AddApplication();
-    captive.AddSingleton<IEventBus, InProcessEventBus>(); // як у прикладі з методички
+    captive.AddSingleton<IEventBus, InProcessEventBus>();
     var rejected = false;
     try { captive.BuildServiceProvider(validate).Dispose(); }
     catch (AggregateException ex) when (ex.InnerExceptions.Any(e => e.Message.Contains("scoped service"))) { rejected = true; }
@@ -291,7 +287,8 @@ try
         await Expect<Microsoft.Extensions.Options.OptionsValidationException>(() =>
                 Task.FromResult(bad.GetRequiredService<Microsoft.Extensions.Options.IOptions<StorageOptions>>().Value),
             "DI: storage folder comes from validated options - a missing folder is rejected");
-    // ---------- Repository та Unit of Work ----------
+
+    // Repository та Unit of Work
     Type[] repositoryContracts = [typeof(IRoomRepository), typeof(IGuestRepository)];
     Check(repositoryContracts.All(t => !typeof(IUnitOfWork).IsAssignableFrom(t)
               && !t.GetMethods().Any(m => m.Name is "Save" or "Commit" or "SaveChanges")),
@@ -307,7 +304,7 @@ try
           && !operationDeps.Any(t => typeof(Microsoft.EntityFrameworkCore.DbContext).IsAssignableFrom(t)),
         "Unit of Work: Application services depend on repository and Unit of Work abstractions only");
 
-    async Task<Room?> Find(Guid id) // свіжий запит: бачить лише те, що зафіксовано в БД
+    async Task<Room?> Find(Guid id)
     {
         using var fresh = provider.CreateScope();
         return await fresh.ServiceProvider.GetRequiredService<IRoomRepository>().GetById(id, default);
@@ -335,14 +332,13 @@ try
     Check(sent.Recent(2) is [{ Trigger: "RoomBooked" }, { Trigger: "BookingCancelled" }],
         "Unit of Work: events of both rooms are published after the Commit");
 
-    await reservations.Book(rooms["101"], new(maria.Id, D(14), D(16), 1)); // кімната 101 зайнята на ті самі дати
+    await reservations.Book(rooms["101"], new(maria.Id, D(14), D(16), 1));
     await Expect<DomainRuleException>(() => reservations.MoveBooking(rooms["102"], moved.Booking.Id, new(rooms["101"])),
         "Unit of Work: move into an occupied room is rejected");
     Check((await Reload(rooms["102"])).Bookings.Single(b => b.Id == moved.Booking.Id).IsActive
           && (await Reload(rooms["101"])).Bookings.Count == 1,
         "Unit of Work: a rejected move commits nothing (booking stays in its room)");
 
-    // Збій під час Commit: друга кімната змінилася паралельно - транзакція відкочує і першу кімнату.
     using (var request = provider.CreateScope())
     {
         var repository = request.ServiceProvider.GetRequiredService<IRoomRepository>();
@@ -350,7 +346,7 @@ try
         var target = (await repository.GetById(rooms["201"], default))!;
         source.CancelBooking(moved.Booking.Id, today);
         target.Book(maria.Id, new StayPeriod(D(14), D(16)), 2, today);
-        using (var concurrent = provider.CreateScope()) // інший запит встиг забронювати кімнату 201
+        using (var concurrent = provider.CreateScope())
             await concurrent.ServiceProvider.GetRequiredService<BookingService>().Book(rooms["201"], new(maria.Id, D(20), D(21), 1));
         await Expect<ConflictException>(() => request.ServiceProvider.GetRequiredService<IReservationsUnitOfWork>().Commit(default),
             "Unit of Work: a concurrency failure at Commit is reported (409)");
@@ -358,7 +354,8 @@ try
     Check((await Reload(rooms["102"])).Bookings.Single(b => b.Id == moved.Booking.Id).IsActive
           && (await Reload(rooms["201"])).Bookings.Count(b => b.IsActive) == 1,
         "Unit of Work: failed Commit rolls back the whole operation (first room unchanged too)");
-    // ---------- DTO та мапінг між шарами ----------
+
+    // DTO та мапінг
     var domainAssembly = typeof(Room).Assembly;
     bool ExposesDomain(Type t, HashSet<Type> seen)
     {
@@ -390,7 +387,7 @@ try
         "DTO: list views carry only what they need - no bookings or guest ids in the room list, no phone in the guest list");
     Type Result(Type service, string method)
     {
-        var t = service.GetMethod(method)!.ReturnType; // Task<T>
+        var t = service.GetMethod(method)!.ReturnType;
         return t.GetGenericArguments()[0];
     }
     Type[] results = [Result(typeof(BookingService), "Book"), Result(typeof(BookingService), "MoveBooking"),
@@ -418,7 +415,8 @@ try
         "Mapping: Guest Registry maps through injected IGuestMapper - no private ToDto left in services");
     await Expect<DomainRuleException>(() => sp.GetRequiredService<RoomCatalogService>().AddRoom(new AddRoomCommand("501", "single", 0, 100)),
         "DTO: a command only carries input - domain rules still reject invalid data (capacity 0)");
-    // ---------- Архітектура: модульний моноліт (fitness functions) ----------
+
+    // Межі модулів
     Assembly[] solution = [domainAssembly, applicationAssembly, typeof(InProcessEventBus).Assembly];
     var projectRefs = solution.ToDictionary(a => a.GetName().Name!, a => a.GetReferencedAssemblies()
         .Select(r => r.Name!).Where(n => n.StartsWith("HotelManagement")).Order().ToArray());
@@ -470,7 +468,7 @@ try
             "Architecture: database per module - each DbContext maps only its own module's aggregates");
     }
 
-    // ---------- Компроміси розподіленої архітектури: прототип (не продакшн-код) ----------
+    // Компроміси розподіленої архітектури (прототипи)
     BookingService BookingWith(IServiceProvider s, IGuestVerifier verifier) => new(s.GetRequiredService<IRoomRepository>(),
         s.GetRequiredService<IReservationsUnitOfWork>(), verifier, s.GetRequiredService<IEventBus>(),
         s.GetRequiredService<IRoomMapper>(), clock);
@@ -494,9 +492,9 @@ try
             "Trade-off: if Guest Registry is down, synchronous booking fails too (availability of both services multiplies)");
     }
 
-    var replica = new GuestReplica(); // копія гостей у Reservations, яку наповнюють події від брокера
+    var replica = new GuestReplica();
     var petro = await sp.GetRequiredService<GuestService>().Register(new("Петро", "Іваненко", "petro@example.com", null));
-    var notDelivered = new GuestRegistered(petro.Id, "Петро Іваненко", petro.Email); // подія ще в черзі брокера
+    var notDelivered = new GuestRegistered(petro.Id, "Петро Іваненко", petro.Email);
     using (var s4 = provider.CreateScope())
         await Expect<ApplicationRuleException>(() => BookingWith(s4.ServiceProvider, replica).Book(rooms["101"], new(petro.Id, D(46), D(47), 1)),
             "Trade-off: an event-fed replica is eventually consistent - a new guest cannot book until the event arrives");
@@ -504,6 +502,43 @@ try
     using (var s5 = provider.CreateScope())
         Check((await BookingWith(s5.ServiceProvider, replica).Book(rooms["101"], new(petro.Id, D(46), D(47), 1))).GuestName == "Петро Іваненко",
             "Trade-off: after the event arrives the replica lets bookings work with Guest Registry down (availability kept)");
+
+    // Валідація (FluentValidation)
+    using var validationScope = provider.CreateScope();
+    var vs = validationScope.ServiceProvider;
+    string[] Fields<T>(T input) => vs.GetRequiredService<IValidator<T>>().Validate(input).Errors.Select(e => e.PropertyName).ToArray();
+    async Task<string[]> FieldsAsync<T>(T input) =>
+        (await vs.GetRequiredService<IValidator<T>>().ValidateAsync(input)).Errors.Select(e => e.PropertyName).ToArray();
+
+    var registry = vs.GetRequiredService<IServiceProviderIsService>();
+    var inputTypes = applicationAssembly.GetTypes().Where(t => t.Name.EndsWith("Command") || t.Name.EndsWith("Query")).ToArray();
+    var unvalidated = inputTypes.Where(t => !registry.IsService(typeof(IValidator<>).MakeGenericType(t))).Select(t => t.Name).ToArray();
+    Check(inputTypes.Length == 6 && unvalidated.Length == 0, "Validation: every command and query has a FluentValidation validator in DI" +
+        (unvalidated.Length > 0 ? $" - missing: {string.Join(", ", unvalidated)}" : ""));
+
+    var badBooking = await FieldsAsync(new BookRoomCommand(Guid.Empty, D(-3), D(-5), 0));
+    Check(badBooking.Order().SequenceEqual(["CheckIn", "CheckOut", "GuestId", "GuestsCount"]),
+        "Validation: all errors of a booking come back at once (the domain stops at the first one)");
+    Check(Fields(new FindAvailableRoomsQuery(D(5), D(3), null)).SequenceEqual(["CheckOut"])
+          && Fields(new FindAvailableRoomsQuery(D(5), D(5 + StayPeriod.MaxNights + 1), null)).SequenceEqual(["CheckOut"])
+          && Fields(new FindAvailableRoomsQuery(D(StayDatesValidator.BookingHorizonDays + 1), D(StayDatesValidator.BookingHorizonDays + 2), null)).SequenceEqual(["CheckIn"]),
+        "Validation: semantic rules - check-out after check-in, at most 30 nights, booking horizon of one year");
+    Check(Fields(new AddRoomCommand("701", "Suite", 1, 3000)).SequenceEqual(["Capacity"])
+          && Fields(new AddRoomCommand("7 01", "Penthouse", 9, 0.555m)).Order().SequenceEqual(["Capacity", "Number", "PricePerNight", "Type"]),
+        "Validation: room rules - number format, known type, capacity, price; a suite needs at least 2 guests");
+    Check((await FieldsAsync(new BookRoomCommand(Guid.NewGuid(), D(70), D(72), 1))).SequenceEqual(["GuestId"])
+          && (await FieldsAsync(new BookRoomCommand(maria.Id, D(70), D(72), 1))).Length == 0,
+        "Validation: rule with data access - the guest must be registered in Guest Registry (async, via IGuestVerifier)");
+    var bookedAfterValidation = await vs.GetRequiredService<BookingService>().Book(rooms["101"], new(maria.Id, D(70), D(72), 1));
+    Check(bookedAfterValidation.Booking.Nights == 2, "Validation: a command accepted by the validator is accepted by the domain too");
+
+    var registerErrors = vs.GetRequiredService<IValidator<RegisterGuestCommand>>().Validate(new RegisterGuestCommand("", "Коваль", "bad-email", "12")).Errors;
+    var contactErrors = vs.GetRequiredService<IValidator<UpdateGuestContactsCommand>>().Validate(new UpdateGuestContactsCommand("bad-email", "12")).Errors;
+    Check(registerErrors.Select(e => e.PropertyName).SequenceEqual(["FirstName", "Email", "Phone"])
+          && contactErrors.Select(e => e.ErrorMessage).SequenceEqual(registerErrors.Skip(1).Select(e => e.ErrorMessage)),
+        "Validation: email and phone rules are written once and reused by registration and contact update");
+    await Expect<DomainRuleException>(() => vs.GetRequiredService<GuestService>().Register(new("Олег", "Коваль", "bad-email", null)),
+        "Validation: without the validator the domain still rejects bad data (last line of defence)");
 }
 finally
 {
@@ -512,7 +547,6 @@ finally
 }
 Console.WriteLine($"All {passed} checks passed.");
 
-/// <summary>Шина-заглушка: лише запам'ятовує опубліковані події.</summary>
 sealed class RecordingEventBus : IEventBus
 {
     public List<object> Published { get; } = [];
@@ -523,7 +557,6 @@ sealed class RecordingEventBus : IEventBus
     }
 }
 
-/// <summary>Споживач, який завжди падає: перевіряє, що збій однієї реакції не ламає решту.</summary>
 sealed class FailingHandler : IEventHandler<RoomBooked>
 {
     public static int Calls;
@@ -534,16 +567,12 @@ sealed class FailingHandler : IEventHandler<RoomBooked>
     }
 }
 
-/// <summary>Unit of Work, у якого фіксація змін завжди завершується конфліктом версій.</summary>
 sealed class ConflictOnCommitUnitOfWork : IReservationsUnitOfWork
 {
     public Task Commit(CancellationToken ct) => throw new ConflictException("Кімната одночасно змінилася.");
 }
 
-/// <summary>
-/// Прототип для аналізу: Guest Registry як окремий сервіс за мережею. Кожен виклик чекає мережеву затримку,
-/// а сервіс може бути недоступним. У продакшн-коді не використовується.
-/// </summary>
+// Прототип: Guest Registry як віддалений сервіс (затримка мережі, недоступність)
 sealed class RemoteGuestRegistry(IGuestVerifier inner, TimeSpan latency) : IGuestVerifier
 {
     public bool Down { get; init; }
@@ -555,11 +584,7 @@ sealed class RemoteGuestRegistry(IGuestVerifier inner, TimeSpan latency) : IGues
     }
 }
 
-/// <summary>
-/// Прототип альтернативи: Reservations тримає власну копію потрібних даних про гостей і оновлює її
-/// з подій GuestRegistered (event-carried state transfer). Не залежить від доступності Guest Registry,
-/// але копія відстає від джерела (eventual consistency).
-/// </summary>
+// Прототип: копія гостей у Reservations, яку оновлюють події
 sealed class GuestReplica : IGuestVerifier, IEventHandler<GuestRegistered>
 {
     private readonly ConcurrentDictionary<Guid, string> _names = new();
@@ -572,7 +597,6 @@ sealed class GuestReplica : IGuestVerifier, IEventHandler<GuestRegistered>
         Task.FromResult(_names.TryGetValue(guestId, out var name) ? name : null);
 }
 
-/// <summary>Фіксований "сьогодні" для відтворюваних перевірок.</summary>
 sealed class FixedClock(DateOnly today) : TimeProvider
 {
     public override DateTimeOffset GetUtcNow() => new(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);

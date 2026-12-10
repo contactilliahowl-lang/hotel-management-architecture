@@ -1,10 +1,6 @@
 using HotelManagement.Domain.Reservations;
 namespace HotelManagement.Application.Reservations;
 
-/// <summary>
-/// Мапінг доменної моделі контексту Reservations у DTO. Єдине місце, яке знає і домен, і формат відповіді:
-/// сервіси викликають мапер, а API бачить лише DTO.
-/// </summary>
 public interface IRoomMapper
 {
     RoomListItemDto ToListItem(Room room);
@@ -16,7 +12,6 @@ public interface IRoomMapper
     BookingCancelledDto ToCancelled(Room room, Booking booking);
 }
 
-/// <summary>Ручний мапінг: явний, без рефлексії; компонент без стану - реєструється як Transient.</summary>
 public sealed class RoomMapper : IRoomMapper
 {
     public RoomListItemDto ToListItem(Room r) => new(r.Id, r.Number.Value, r.Type.ToString(), r.Capacity,

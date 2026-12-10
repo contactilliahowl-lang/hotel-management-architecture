@@ -3,10 +3,6 @@ using HotelManagement.Domain.Common;
 using HotelManagement.Domain.Reservations;
 namespace HotelManagement.Application.Reservations;
 
-/// <summary>
-/// SRP: каталог кімнат - перегляд і додавання кімнат адміністратором.
-/// Змінюється лише тоді, коли змінюються правила ведення номерного фонду.
-/// </summary>
 public sealed class RoomCatalogService(IRoomRepository rooms, IReservationsUnitOfWork unitOfWork, IRoomMapper mapper)
 {
     public async Task<IReadOnlyList<RoomListItemDto>> ListRooms(CancellationToken ct = default) =>

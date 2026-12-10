@@ -4,7 +4,6 @@ using HotelManagement.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 namespace HotelManagement.Infrastructure.Reservations;
 
-/// <summary>Unit of Work модуля Reservations: власна БД модуля, конфлікт версій > 409.</summary>
 public sealed class ReservationsUnitOfWork(ReservationsDbContext db)
     : EfUnitOfWork<ReservationsDbContext>(db), IReservationsUnitOfWork
 {

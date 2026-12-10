@@ -3,7 +3,6 @@ using HotelManagement.Application.Guests;
 using HotelManagement.Domain.Reservations.Events;
 namespace HotelManagement.Application.Notifications;
 
-/// <summary>Реакція на скасування: повідомлення гостю.</summary>
 public sealed class SendCancellationNotice(IGuestDirectory guests, INotificationSender sender)
     : IEventHandler<BookingCancelled>
 {

@@ -2,7 +2,6 @@ using HotelManagement.Application.Common.Events;
 using HotelManagement.Domain.Guests.Events;
 namespace HotelManagement.Application.Notifications;
 
-/// <summary>Реакція на реєстрацію гостя: вітальний лист.</summary>
 public sealed class SendWelcomeMessage(INotificationSender sender) : IEventHandler<GuestRegistered>
 {
     public Task HandleAsync(GuestRegistered evt, CancellationToken ct) =>

@@ -1,7 +1,6 @@
 using HotelManagement.Domain.Common;
 namespace HotelManagement.Domain.Reservations;
 
-/// <summary>Value Object: номер кімнати (1-10 символів: літери, цифри, дефіс).</summary>
 public sealed record RoomNumber
 {
     public string Value { get; }

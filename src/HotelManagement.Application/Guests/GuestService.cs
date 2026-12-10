@@ -5,10 +5,6 @@ namespace HotelManagement.Application.Guests;
 
 public sealed class GuestNotFoundException() : NotFoundException("Гостя не знайдено.");
 
-/// <summary>
-/// Сценарії контексту Guest Registry. Приймають команди-DTO, повертають DTO;
-/// доменний Guest живе лише всередині методу.
-/// </summary>
 public sealed class GuestService(IGuestRepository guests, IGuestRegistryUnitOfWork unitOfWork, IEventBus events,
     IGuestMapper mapper)
 {
@@ -22,12 +18,11 @@ public sealed class GuestService(IGuestRepository guests, IGuestRegistryUnitOfWo
     {
         ArgumentNullException.ThrowIfNull(command);
         var guest = new Guest(new FullName(command.FirstName, command.LastName), new Email(command.Email), command.Phone);
-        // Унікальність email - правило над множиною агрегатів, тому перевіряє сценарій (і унікальний індекс у БД).
         if (await guests.ExistsWithEmail(guest.Email, null, ct))
             throw new ConflictException("Гість із такою електронною поштою вже зареєстрований.");
         guests.Add(guest);
         await unitOfWork.Commit(ct);
-        await events.PublishDomainEventsAsync(guest, ct); // GuestRegistered
+        await events.PublishDomainEventsAsync(guest, ct);
         return mapper.ToDetails(guest);
     }
 

@@ -2,11 +2,6 @@ using HotelManagement.Domain.Common;
 using HotelManagement.Domain.Reservations.Events;
 namespace HotelManagement.Domain.Reservations;
 
-/// <summary>
-/// Корінь агрегату контексту Reservations. Керує своїми бронюваннями й захищає інваріанти:
-/// місткість, відсутність перетину дат, бронювання не в минулому, коректне скасування.
-/// Успішні зміни стану фіксує доменними подіями RoomBooked і BookingCancelled.
-/// </summary>
 public sealed class Room : AggregateRoot
 {
     public const int MaxCapacity = 6;
@@ -18,12 +13,12 @@ public sealed class Room : AggregateRoot
     public int Capacity { get; private set; }
     public Money PricePerNight { get; private set; } = null!;
 
-    /// <summary>Версія агрегату для виявлення одночасних змін (оптимістичне блокування).</summary>
+    // для оптимістичного блокування в БД
     public int Version { get; private set; }
 
     public IReadOnlyCollection<Booking> Bookings => _bookings.AsReadOnly();
 
-    private Room() { } // Для EF Core.
+    private Room() { }
 
     public Room(RoomNumber number, RoomType type, int capacity, Money pricePerNight)
     {
@@ -41,13 +36,9 @@ public sealed class Room : AggregateRoot
         PricePerNight = pricePerNight;
     }
 
-    /// <summary>Чи вільна кімната на вказаний період (враховуються лише активні бронювання).</summary>
     public bool IsAvailable(StayPeriod period) =>
         !_bookings.Any(b => b.IsActive && b.Period.Overlaps(period));
 
-    /// <summary>
-    /// Бронює кімнату. "Сьогодні" передає прикладний шар - домен не залежить від системного годинника.
-    /// </summary>
     public Booking Book(Guid guestId, StayPeriod period, int guestsCount, DateOnly today)
     {
         ArgumentNullException.ThrowIfNull(period);
@@ -70,7 +61,6 @@ public sealed class Room : AggregateRoot
         return booking;
     }
 
-    /// <summary>Скасовує бронювання. Після дати заїзду скасування неможливе.</summary>
     public void CancelBooking(Guid bookingId, DateOnly today)
     {
         var booking = _bookings.SingleOrDefault(b => b.Id == bookingId)
@@ -88,7 +78,7 @@ public sealed class Room : AggregateRoot
         ArgumentNullException.ThrowIfNull(newPrice);
         if (newPrice.Amount <= 0)
             throw new DomainRuleException("Ціна за ніч має бути більшою за нуль.");
-        PricePerNight = newPrice; // Діє лише на нові бронювання: вартість існуючих зафіксована.
+        PricePerNight = newPrice;
         Version++;
     }
 }

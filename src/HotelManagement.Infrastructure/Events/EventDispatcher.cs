@@ -2,18 +2,12 @@ using HotelManagement.Application.Common.Events;
 using Microsoft.Extensions.Logging;
 namespace HotelManagement.Infrastructure.Events;
 
-/// <summary>Доставляє події одного типу всім його обробникам.</summary>
 public interface IEventDispatcher
 {
     bool CanDispatch(object evt);
     Task Dispatch(object evt, CancellationToken ct);
 }
 
-/// <summary>
-/// Обробники TEvent приходять через конструктор (IEnumerable - усі зареєстровані реалізації),
-/// тому ні диспетчер, ні шина не звертаються до контейнера самі (без service locator).
-/// Збій одного обробника логується й не зупиняє інших.
-/// </summary>
 public sealed class EventDispatcher<TEvent>(IEnumerable<IEventHandler<TEvent>> handlers,
     ILogger<EventDispatcher<TEvent>> logger) : IEventDispatcher where TEvent : class
 {

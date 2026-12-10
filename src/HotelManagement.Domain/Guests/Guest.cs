@@ -2,17 +2,13 @@ using HotelManagement.Domain.Common;
 using HotelManagement.Domain.Guests.Events;
 namespace HotelManagement.Domain.Guests;
 
-/// <summary>
-/// Корінь агрегату контексту Guest Registry: профіль і контакти гостя.
-/// Нічого не знає про кімнати чи бронювання - це інший bounded context.
-/// </summary>
 public sealed class Guest : AggregateRoot
 {
     public FullName Name { get; private set; } = null!;
     public Email Email { get; private set; } = null!;
     public string? Phone { get; private set; }
 
-    private Guest() { } // Для EF Core.
+    private Guest() { }
 
     public Guest(FullName name, Email email, string? phone)
     {

@@ -1,9 +1,6 @@
 using HotelManagement.Domain.Reservations;
 namespace HotelManagement.Application.Reservations;
 
-/// <summary>
-/// SRP: пошук вільних кімнат на дати. Лише читає дані: не змінює стан і не публікує подій.
-/// </summary>
 public sealed class RoomAvailabilityService(IRoomRepository rooms, IRoomMapper mapper)
 {
     public async Task<IReadOnlyList<AvailableRoomDto>> FindAvailable(FindAvailableRoomsQuery query,

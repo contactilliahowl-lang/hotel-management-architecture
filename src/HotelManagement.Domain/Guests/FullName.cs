@@ -1,7 +1,6 @@
 using HotelManagement.Domain.Common;
 namespace HotelManagement.Domain.Guests;
 
-/// <summary>Value Object: ім'я та прізвище гостя (кожне 1-50 символів).</summary>
 public sealed record FullName
 {
     public string FirstName { get; }

@@ -2,10 +2,6 @@ using HotelManagement.Application.Notifications;
 using Microsoft.Extensions.Logging;
 namespace HotelManagement.Infrastructure.Notifications;
 
-/// <summary>
-/// Демонстраційний канал повідомлень: замість реального email "надсилає" в журнал у пам'яті та в лог.
-/// Заміна на SMTP чи SMS-сервіс не торкнеться обробників подій - вони знають лише INotificationSender.
-/// </summary>
 public sealed class InMemoryNotificationChannel(TimeProvider clock, ILogger<InMemoryNotificationChannel> logger)
     : INotificationSender, ISentNotifications
 {

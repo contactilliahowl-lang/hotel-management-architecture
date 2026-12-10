@@ -1,6 +1,5 @@
 namespace HotelManagement.Application.Notifications;
 
-/// <summary>Журнал відправлених повідомлень - для перегляду через API.</summary>
 public interface ISentNotifications
 {
     IReadOnlyList<SentNotification> Recent(int count);

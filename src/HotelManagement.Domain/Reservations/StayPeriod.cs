@@ -1,10 +1,6 @@
 using HotelManagement.Domain.Common;
 namespace HotelManagement.Domain.Reservations;
 
-/// <summary>
-/// Value Object: період проживання [CheckIn; CheckOut). День виїзду не є ночівлею,
-/// тому виїзд одного гостя й заїзд іншого в той самий день не перетинаються.
-/// </summary>
 public sealed record StayPeriod
 {
     public const int MaxNights = 30;

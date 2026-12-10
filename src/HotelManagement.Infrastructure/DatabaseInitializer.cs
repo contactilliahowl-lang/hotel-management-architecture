@@ -5,10 +5,6 @@ using HotelManagement.Infrastructure.Guests;
 using HotelManagement.Infrastructure.Reservations;
 namespace HotelManagement.Infrastructure;
 
-/// <summary>
-/// Створює схеми БД і початкові дані. Контексти БД отримує через конструктор (Scoped).
-/// Раніше це був статичний метод, який сам діставав DbContext з IServiceProvider.
-/// </summary>
 public sealed class DatabaseInitializer(GuestsDbContext guests, ReservationsDbContext reservations)
 {
     public void Initialize()

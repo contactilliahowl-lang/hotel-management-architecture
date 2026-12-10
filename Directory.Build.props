@@ -1,5 +1,4 @@
 <Project>
-  <!-- Спільні параметри для всіх проєктів рішення. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

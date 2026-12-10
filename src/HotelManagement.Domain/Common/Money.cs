@@ -1,6 +1,5 @@
 namespace HotelManagement.Domain.Common;
 
-/// <summary>Value Object: невід'ємна сума у валюті готелю. Рівність - за значенням.</summary>
 public sealed record Money
 {
     public const string DefaultCurrency = "UAH";

@@ -2,7 +2,6 @@ using HotelManagement.Domain.Guests;
 using Microsoft.EntityFrameworkCore;
 namespace HotelManagement.Infrastructure.Guests;
 
-/// <summary>Модель збереження контексту Guest Registry. Власна БД - контекст володіє своїми даними.</summary>
 public sealed class GuestsDbContext(DbContextOptions<GuestsDbContext> options) : DbContext(options)
 {
     public DbSet<Guest> Guests => Set<Guest>();
@@ -12,7 +11,7 @@ public sealed class GuestsDbContext(DbContextOptions<GuestsDbContext> options) :
         var guest = modelBuilder.Entity<Guest>();
         guest.HasKey(g => g.Id);
         guest.Property(g => g.Id).ValueGeneratedNever();
-        guest.Ignore(g => g.DomainEvents); // Події - не стан агрегату, у БД не зберігаються.
+        guest.Ignore(g => g.DomainEvents);
         guest.ComplexProperty(g => g.Name, name =>
         {
             name.Property(n => n.FirstName).HasColumnName("FirstName").HasMaxLength(50);

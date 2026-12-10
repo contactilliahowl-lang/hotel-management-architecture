@@ -4,7 +4,6 @@ using HotelManagement.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 namespace HotelManagement.Infrastructure.Guests;
 
-/// <summary>Unit of Work модуля Guest Registry: власна БД модуля, дубль email > 409.</summary>
 public sealed class GuestRegistryUnitOfWork(GuestsDbContext db)
     : EfUnitOfWork<GuestsDbContext>(db), IGuestRegistryUnitOfWork
 {
